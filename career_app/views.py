@@ -83,15 +83,8 @@ class UploadResumeAPIView(APIView):
             # 1. AI Parsing Pipeline
             analysis = analyze_resume(resume_file.read())
 
-            # 2. Persist to MySQL
-            user_id = request.data.get("user_id")
+            # 2. Persist to DB (bind only to authenticated user; never trust client-supplied user_id)
             user_obj = request.user if request.user.is_authenticated else None
-
-            if not user_obj and user_id:
-                try:
-                    user_obj = User.objects.get(id=user_id)
-                except User.DoesNotExist:
-                    pass
 
             if user_obj:
                 profile, _ = StudentProfile.objects.get_or_create(user=user_obj)
@@ -354,6 +347,12 @@ class RecommendedMatchesAPIView(APIView):
 @method_decorator(csrf_exempt, name="dispatch")
 class SocialLoginAPIView(APIView):
     def post(self, request, *args, **kwargs):
+        if not settings.GOOGLE_CLIENT_ID:
+            return Response(
+                {"error": "Google login is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
         token = request.data.get("token")
         if not token:
             return Response(
@@ -364,7 +363,7 @@ class SocialLoginAPIView(APIView):
             idinfo = id_token.verify_oauth2_token(
                 token,
                 google_requests.Request(),
-                audience=settings.GOOGLE_CLIENT_ID or None,
+                audience=settings.GOOGLE_CLIENT_ID,
             )
             email = idinfo["email"]
             name = idinfo.get("name", "Student")

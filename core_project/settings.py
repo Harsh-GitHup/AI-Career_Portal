@@ -40,17 +40,19 @@ _DEFAULT_FRONTEND_ORIGINS = (
     "http://localhost:3000,http://127.0.0.1:3000,"
     "http://localhost:5173,http://127.0.0.1:5173"
 )
-CORS_ALLOWED_ORIGINS = [
-    host.strip()
-    for host in os.getenv("CORS_ALLOWED_ORIGINS", _DEFAULT_FRONTEND_ORIGINS).split(",")
-    if host.strip()
-]
+
+
+def _parse_origins(
+    env_var: str, defaults: str = _DEFAULT_FRONTEND_ORIGINS
+) -> list[str]:
+    """Parse a comma-separated origin list from env_var with defaults fallback."""
+    raw = os.getenv(env_var, defaults)
+    return [host.strip() for host in raw.split(",") if host.strip()]
+
+
+CORS_ALLOWED_ORIGINS = _parse_origins("CORS_ALLOWED_ORIGINS")
 CORS_ALLOW_CREDENTIALS = True
-CSRF_TRUSTED_ORIGINS = [
-    host.strip()
-    for host in os.getenv("CSRF_TRUSTED_ORIGINS", _DEFAULT_FRONTEND_ORIGINS).split(",")
-    if host.strip()
-]
+CSRF_TRUSTED_ORIGINS = _parse_origins("CSRF_TRUSTED_ORIGINS")
 
 ROOT_URLCONF = "core_project.urls"
 
@@ -115,6 +117,15 @@ CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 # CELERY_TASK_ALWAYS_EAGER = True  # Ensure tasks run synchronously without Redis
 CELERY_TASK_ALWAYS_EAGER = False  # Ensure tasks run asynchronously with Redis
+CELERY_TASK_PUBLISH_RETRY = False
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "max_retries": 0,
+    "socket_connect_timeout": 1,
+    "socket_timeout": 1,
+}
+CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS = {
+    "retry_policy": {"max_retries": 0},
+}
 
 REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",

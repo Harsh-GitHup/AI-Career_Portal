@@ -1,11 +1,14 @@
+import os
 from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APIClient
 
+import core_project.settings as core_settings
 from career_app.models import (
     AcademicRecord,
     CareerRole,
@@ -260,6 +263,7 @@ class CareerAppTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("Rating:", response.data["feedback"])
 
+    @override_settings(GOOGLE_CLIENT_ID="test-google-client-id")
     def test_social_login_invalid_token(self):
         response = self.client.post(
             "/api/social-login/", {"token": "invalid_token"}, format="json"
@@ -267,6 +271,17 @@ class CareerAppTests(TestCase):
         # Google Auth will throw ValueError for 'invalid_token'
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    @override_settings(GOOGLE_CLIENT_ID="")
+    @patch("career_app.views.id_token.verify_oauth2_token")
+    def test_social_login_requires_configured_client_id(self, mock_verify):
+        response = self.client.post(
+            "/api/social-login/", {"token": "any-token"}, format="json"
+        )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.data, {"error": "Google login is not configured."})
+        mock_verify.assert_not_called()
+
+    @override_settings(GOOGLE_CLIENT_ID="test-google-client-id")
     @patch("career_app.views.id_token.verify_oauth2_token")
     def test_social_login_creates_profile_and_returns_username(self, mock_verify):
         mock_verify.return_value = {
@@ -279,6 +294,10 @@ class CareerAppTests(TestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        mock_verify.assert_called_once()
+        self.assertEqual(
+            mock_verify.call_args.kwargs["audience"], "test-google-client-id"
+        )
         user = User.objects.get(username="google-user@example.com")
         self.assertEqual(response.data["username"], user.username)
         self.assertTrue(StudentProfile.objects.filter(user=user).exists())
@@ -312,8 +331,6 @@ class CareerAppTests(TestCase):
 
         self.client.force_authenticate(user=self.user)
         # We simulate a PDF file upload
-        from django.core.files.uploadedfile import SimpleUploadedFile
-
         pdf = SimpleUploadedFile(
             "resume.pdf", b"file_content", content_type="application/pdf"
         )
@@ -330,6 +347,66 @@ class CareerAppTests(TestCase):
         self.assertEqual(len(response.data["academic_records"]), 1)
         self.assertEqual(response.data["academics"], response.data["academic_records"])
         self.assertEqual(AcademicRecord.objects.count(), 1)
+
+    @patch("career_app.views.analyze_resume")
+    @patch("career_app.tasks.run_universal_scraper.delay")
+    def test_upload_resume_unauthenticated_ignores_user_id(
+        self, _mock_scraper, mock_analyze
+    ):
+        AcademicRecord.objects.create(
+            student=self.profile,
+            degree="B.Tech",
+            institution="Victim University",
+            graduation_year=2025,
+            cgpa=9.1,
+        )
+
+        class MockAnalysis:
+            def __init__(self):
+                self.full_name = "Attacker Name"
+                self.target_professions = ["Security Tester"]
+                self.extracted_skills = ["Nmap"]
+                self.skill_gaps = ["Python"]
+                self.recommended_courses = []
+                self.resume_improvements = []
+                self.interview_questions = []
+                self.summary = "Overwritten bio"
+                self.projects = ["Evil Project"]
+                self.experience = ["Evil Corp"]
+                self.academic_records = [
+                    {
+                        "degree": "Fake Degree",
+                        "institution": "Fake Inst",
+                        "graduation_year": 2026,
+                        "cgpa": 5.0,
+                    }
+                ]
+
+        mock_analyze.return_value = MockAnalysis()
+        pdf = SimpleUploadedFile(
+            "resume.pdf", b"file_content", content_type="application/pdf"
+        )
+
+        response = self.client.post(
+            "/api/upload-resume/",
+            {"resume": pdf, "user_id": self.user.id},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.target_role, "Software Engineer")
+        self.assertEqual(self.profile.current_skills, ["Python", "Django"])
+        self.assertEqual(self.profile.academics.count(), 1)
+        self.assertEqual(
+            self.profile.academics.first().institution, "Victim University"
+        )
+        self.assertFalse(ResumeAnalysis.objects.filter(user=self.user).exists())
+        self.assertTrue(
+            StudentProfile.objects.filter(
+                user__isnull=True, id=response.data["profile_id"]
+            ).exists()
+        )
 
     def test_opportunity_serializer_includes_created_at(self):
         response = self.client.get("/api/opportunities/")
@@ -441,6 +518,34 @@ class CareerAppTests(TestCase):
         )
 
     def test_frontend_dev_origins_trusted_for_cors_and_csrf(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CORS_ALLOWED_ORIGINS", None)
+            os.environ.pop("CSRF_TRUSTED_ORIGINS", None)
+            cors_origins = core_settings._parse_origins("CORS_ALLOWED_ORIGINS")
+            csrf_origins = core_settings._parse_origins("CSRF_TRUSTED_ORIGINS")
+
         for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
-            self.assertIn(origin, settings.CORS_ALLOWED_ORIGINS)
-            self.assertIn(origin, settings.CSRF_TRUSTED_ORIGINS)
+            self.assertIn(origin, cors_origins)
+            self.assertIn(origin, csrf_origins)
+
+        with patch.dict(
+            os.environ,
+            {
+                "CORS_ALLOWED_ORIGINS": "https://app.example.com, https://admin.example.com"
+            },
+            clear=False,
+        ):
+            self.assertEqual(
+                core_settings._parse_origins("CORS_ALLOWED_ORIGINS"),
+                ["https://app.example.com", "https://admin.example.com"],
+            )
+
+    def test_celery_publish_configured_to_fail_fast_when_redis_down(self):
+        self.assertFalse(settings.CELERY_TASK_PUBLISH_RETRY)
+        self.assertEqual(settings.CELERY_BROKER_TRANSPORT_OPTIONS.get("max_retries"), 0)
+        self.assertEqual(
+            settings.CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS.get(
+                "retry_policy", {}
+            ).get("max_retries"),
+            0,
+        )
