@@ -5,13 +5,14 @@ import traceback
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from rest_framework import filters, generics, status, viewsets
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -19,6 +20,8 @@ from .local_nlp import evaluate_local_interview_answer, generate_local_cover_let
 from .ml_pipeline import analyze_resume
 from .models import (
     AcademicRecord,
+    CareerRole,
+    CourseRecommendation,
     Opportunity,
     ProfileMatch,
     ResumeAnalysis,
@@ -26,6 +29,7 @@ from .models import (
 )
 from .serializers import (
     AcademicRecordSerializer,
+    CourseRecommendationSerializer,
     OpportunitySerializer,
     ProfileMatchSerializer,
     ResumeAnalysisSerializer,
@@ -159,6 +163,17 @@ class UploadResumeAPIView(APIView):
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Background tasks skipped (Redis may be down): {e}")
 
+            academics_payload = [
+                {
+                    "id": r.id,
+                    "degree": r.degree,
+                    "institution": r.institution,
+                    "graduation_year": r.graduation_year,
+                    "cgpa": float(r.cgpa),
+                }
+                for r in profile.academics.all()
+            ]
+
             return Response(
                 {
                     "profile_id": profile.id,
@@ -166,6 +181,7 @@ class UploadResumeAPIView(APIView):
                     "target_role": profile.target_role,
                     "readiness_score": profile.readiness_score,
                     "extracted_skills": profile.current_skills,
+                    "current_skills": profile.current_skills,
                     "skill_gaps": profile.skill_gaps,
                     "recommended_courses": analysis.recommended_courses,
                     "resume_improvements": profile.resume_improvements,
@@ -173,15 +189,8 @@ class UploadResumeAPIView(APIView):
                     "bio": profile.bio,
                     "projects": profile.projects,
                     "experience": profile.experience,
-                    "academic_records": [
-                        {
-                            "degree": r.degree,
-                            "institution": r.institution,
-                            "graduation_year": r.graduation_year,
-                            "cgpa": float(r.cgpa),
-                        }
-                        for r in profile.academics.all()
-                    ],
+                    "academic_records": academics_payload,
+                    "academics": academics_payload,
                 },
                 status=status.HTTP_200_OK,
             )
@@ -533,6 +542,143 @@ class LogoutAPIView(APIView):
         return Response(
             {"message": "Successfully logged out"}, status=status.HTTP_200_OK
         )
+
+
+class AuthMeAPIView(APIView):
+    """Return current session authentication state without raising 401/403."""
+
+    permission_classes = (AllowAny,)
+
+    def get(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return Response(
+                {
+                    "authenticated": False,
+                    "user_id": None,
+                    "username": None,
+                    "email": None,
+                    "profile": None,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        profile = (
+            StudentProfile.objects.filter(user=request.user)
+            .prefetch_related("academics")
+            .first()
+        )
+        return Response(
+            {
+                "authenticated": True,
+                "user_id": request.user.id,
+                "username": request.user.username,
+                "email": request.user.email,
+                "profile": (
+                    StudentProfileSerializer(profile).data if profile else None
+                ),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CareerPathsAPIView(APIView):
+    """Compute ranked career path matches from CareerRole and RoleSkill."""
+
+    permission_classes = (AllowAny,)
+
+    def get(self, request, *args, **kwargs):
+        user_skills: list[str] = []
+        if request.user.is_authenticated:
+            profile = StudentProfile.objects.filter(user=request.user).first()
+            if profile and isinstance(profile.current_skills, list):
+                user_skills = profile.current_skills
+
+        normalized_user_skills = {
+            str(skill).strip().casefold() for skill in user_skills if str(skill).strip()
+        }
+
+        career_paths = []
+        roles = CareerRole.objects.prefetch_related("skills").all()
+        for role in roles:
+            required_skills: list[str] = []
+            seen_skills: set[str] = set()
+            for role_skill in role.skills.all():
+                name = role_skill.skill_name.strip()
+                key = name.casefold()
+                if name and key not in seen_skills:
+                    seen_skills.add(key)
+                    required_skills.append(name)
+
+            matching_skills = [
+                skill
+                for skill in required_skills
+                if skill.casefold() in normalized_user_skills
+            ]
+            missing_skills = [
+                skill
+                for skill in required_skills
+                if skill.casefold() not in normalized_user_skills
+            ]
+            match_score = (
+                round((len(matching_skills) / len(required_skills)) * 100)
+                if required_skills
+                else 0
+            )
+            career_paths.append(
+                {
+                    "id": role.id,
+                    "title": role.title,
+                    "description": role.description,
+                    "match_score": match_score,
+                    "required_skills": required_skills,
+                    "matching_skills": matching_skills,
+                    "missing_skills": missing_skills,
+                }
+            )
+
+        career_paths.sort(
+            key=lambda item: (-item["match_score"], item["title"].casefold())
+        )
+        return Response(career_paths, status=status.HTTP_200_OK)
+
+
+class CourseRecommendationListAPIView(generics.ListAPIView):
+    """List curated course recommendations, optionally filtered by skill or user gaps."""
+
+    serializer_class = CourseRecommendationSerializer
+    permission_classes = (AllowAny,)
+    filter_backends = (filters.SearchFilter, filters.OrderingFilter)
+    search_fields = ("skill_name", "course_title", "provider")
+    ordering_fields = ("skill_name", "course_title", "provider", "id")
+    ordering = ("id",)
+
+    def get_queryset(self):
+        qs = CourseRecommendation.objects.all()
+        skill = self.request.query_params.get("skill", "").strip()
+        gaps_only = self.request.query_params.get("gaps_only", "").strip().lower()
+
+        if skill:
+            qs = qs.filter(skill_name__icontains=skill)
+
+        if gaps_only == "true":
+            if not self.request.user.is_authenticated:
+                return qs.none()
+            profile = StudentProfile.objects.filter(user=self.request.user).first()
+            gaps = (
+                [str(g).strip() for g in profile.skill_gaps if str(g).strip()]
+                if profile and isinstance(profile.skill_gaps, list)
+                else []
+            )
+            if not gaps:
+                return qs.none()
+            gap_query = Q()
+            for gap in gaps:
+                gap_query |= Q(skill_name__iexact=gap)
+                if len(gap) > 2:
+                    gap_query |= Q(skill_name__icontains=gap)
+            qs = qs.filter(gap_query)
+
+        return qs
 
 
 # get_object_or_404 is imported at the top of the file

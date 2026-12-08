@@ -3,7 +3,10 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AcademicRecordViewSet,
+    AuthMeAPIView,
+    CareerPathsAPIView,
     ChatbotAPIView,
+    CourseRecommendationListAPIView,
     CoverLetterHistoryAPIView,
     GenerateCoverLetterAPIView,
     InterviewEvaluationAPIView,
@@ -67,6 +70,9 @@ urlpatterns = [
         InterviewEvaluationAPIView.as_view(),
         name="api_interview_evaluate",
     ),
+    path("auth/me/", AuthMeAPIView.as_view(), name="api_auth_me"),
+    path("career-paths/", CareerPathsAPIView.as_view(), name="api_career_paths"),
+    path("courses/", CourseRecommendationListAPIView.as_view(), name="api_courses"),
     path("social-login/", SocialLoginAPIView.as_view(), name="api_social_login"),
     path("login/", LoginAPIView.as_view(), name="api_login"),
     path("register/", RegisterAPIView.as_view(), name="api_register"),

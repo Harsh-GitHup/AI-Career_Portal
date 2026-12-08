@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 from .models import (
     AcademicRecord,
+    CourseRecommendation,
     Opportunity,
     ProfileMatch,
     ResumeAnalysis,
@@ -32,6 +33,7 @@ class OpportunitySerializer(serializers.ModelSerializer):
             "eligibility",
             "required_skills",
             "has_cover_letter",
+            "created_at",
         )
 
     def get_has_cover_letter(self, obj):
@@ -107,3 +109,9 @@ class ResumeAnalysisSerializer(serializers.ModelSerializer):
     class Meta:
         model = ResumeAnalysis
         fields = "__all__"
+
+
+class CourseRecommendationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CourseRecommendation
+        fields = ["id", "skill_name", "course_title", "url", "provider"]

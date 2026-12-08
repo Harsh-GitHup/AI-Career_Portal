@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import TestCase
 from rest_framework import status
@@ -7,9 +8,12 @@ from rest_framework.test import APIClient
 
 from career_app.models import (
     AcademicRecord,
+    CareerRole,
+    CourseRecommendation,
     Opportunity,
     ProfileMatch,
     ResumeAnalysis,
+    RoleSkill,
     StudentProfile,
 )
 
@@ -321,5 +325,122 @@ class CareerAppTests(TestCase):
         self.assertEqual(response.data["full_name"], "Jane Doe")
         self.assertEqual(response.data["target_role"], "Data Scientist")
         self.assertEqual(response.data["bio"], "Data-focused software professional.")
+        self.assertEqual(response.data["extracted_skills"], ["Python"])
+        self.assertEqual(response.data["current_skills"], ["Python"])
         self.assertEqual(len(response.data["academic_records"]), 1)
+        self.assertEqual(response.data["academics"], response.data["academic_records"])
         self.assertEqual(AcademicRecord.objects.count(), 1)
+
+    def test_opportunity_serializer_includes_created_at(self):
+        response = self.client.get("/api/opportunities/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("created_at", response.data["results"][0])
+
+    def test_auth_me_anonymous_and_authenticated(self):
+        anon_response = self.client.get("/api/auth/me/")
+        self.assertEqual(anon_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            anon_response.data,
+            {
+                "authenticated": False,
+                "user_id": None,
+                "username": None,
+                "email": None,
+                "profile": None,
+            },
+        )
+
+        self.user.email = "testuser@example.com"
+        self.user.save(update_fields=["email"])
+        self.client.force_authenticate(user=self.user)
+
+        auth_response = self.client.get("/api/auth/me/")
+        self.assertEqual(auth_response.status_code, status.HTTP_200_OK)
+        self.assertTrue(auth_response.data["authenticated"])
+        self.assertEqual(auth_response.data["user_id"], self.user.id)
+        self.assertEqual(auth_response.data["username"], "testuser")
+        self.assertEqual(auth_response.data["email"], "testuser@example.com")
+        self.assertEqual(
+            auth_response.data["profile"]["target_role"], "Software Engineer"
+        )
+        self.assertEqual(
+            auth_response.data["profile"]["current_skills"], ["Python", "Django"]
+        )
+
+    def test_career_paths_ranking_and_anonymous_fallback(self):
+        backend_role = CareerRole.objects.create(
+            title="Backend Engineer",
+            description="Builds APIs and services.",
+        )
+        RoleSkill.objects.create(role=backend_role, skill_name="Python")
+        RoleSkill.objects.create(role=backend_role, skill_name="Django")
+        RoleSkill.objects.create(role=backend_role, skill_name="PostgreSQL")
+
+        data_role = CareerRole.objects.create(
+            title="Data Scientist",
+            description="Analyzes datasets and trains models.",
+        )
+        RoleSkill.objects.create(role=data_role, skill_name="Python")
+        RoleSkill.objects.create(role=data_role, skill_name="SQL")
+        RoleSkill.objects.create(role=data_role, skill_name="TensorFlow")
+
+        # Anonymous user gets 0% match scores without 401/403
+        anon_response = self.client.get("/api/career-paths/")
+        self.assertEqual(anon_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(anon_response.data), 2)
+        self.assertTrue(all(item["match_score"] == 0 for item in anon_response.data))
+
+        # Authenticated user with ["Python", "Django"] matches Backend Engineer higher
+        self.client.force_authenticate(user=self.user)
+        auth_response = self.client.get("/api/career-paths/")
+        self.assertEqual(auth_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(auth_response.data[0]["title"], "Backend Engineer")
+        self.assertEqual(auth_response.data[0]["match_score"], 67)
+        self.assertEqual(auth_response.data[0]["matching_skills"], ["Python", "Django"])
+        self.assertEqual(auth_response.data[0]["missing_skills"], ["PostgreSQL"])
+        self.assertEqual(auth_response.data[1]["title"], "Data Scientist")
+        self.assertEqual(auth_response.data[1]["match_score"], 33)
+
+    def test_courses_list_and_filters(self):
+        CourseRecommendation.objects.create(
+            skill_name="Docker",
+            course_title="Docker Mastery",
+            url="https://example.com/docker",
+            provider="SWAYAM",
+        )
+        CourseRecommendation.objects.create(
+            skill_name="React",
+            course_title="React Foundations",
+            url="https://example.com/react",
+            provider="NPTEL",
+        )
+        self.profile.skill_gaps = ["Docker"]
+        self.profile.save(update_fields=["skill_gaps"])
+
+        all_response = self.client.get("/api/courses/")
+        self.assertEqual(all_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(all_response.data["results"]), 2)
+
+        skill_response = self.client.get("/api/courses/", {"skill": "rea"})
+        self.assertEqual(skill_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(skill_response.data["results"]), 1)
+        self.assertEqual(
+            skill_response.data["results"][0]["course_title"], "React Foundations"
+        )
+
+        anon_gaps_response = self.client.get("/api/courses/", {"gaps_only": "true"})
+        self.assertEqual(anon_gaps_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(anon_gaps_response.data["results"]), 0)
+
+        self.client.force_authenticate(user=self.user)
+        auth_gaps_response = self.client.get("/api/courses/", {"gaps_only": "true"})
+        self.assertEqual(auth_gaps_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(auth_gaps_response.data["results"]), 1)
+        self.assertEqual(
+            auth_gaps_response.data["results"][0]["course_title"], "Docker Mastery"
+        )
+
+    def test_frontend_dev_origins_trusted_for_cors_and_csrf(self):
+        for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+            self.assertIn(origin, settings.CORS_ALLOWED_ORIGINS)
+            self.assertIn(origin, settings.CSRF_TRUSTED_ORIGINS)
