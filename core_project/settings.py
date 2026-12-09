@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -7,9 +8,28 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    """Parse a boolean environment variable case-insensitively."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+_IS_TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "default-insecure-key")
-DEBUG = os.getenv("DEBUG", "True") == "True"
-ALLOWED_HOSTS = [host.strip() for host in os.getenv("ALLOWED_HOSTS", "*").split(",")]
+DEBUG = _env_bool("DEBUG", default=False)
+ALLOWED_HOSTS = [
+    host.strip() for host in os.getenv("ALLOWED_HOSTS", "*").split(",") if host.strip()
+]
+_RENDER_HOSTNAME = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+if (
+    _RENDER_HOSTNAME
+    and _RENDER_HOSTNAME not in ALLOWED_HOSTS
+    and "*" not in ALLOWED_HOSTS
+):
+    ALLOWED_HOSTS.append(_RENDER_HOSTNAME)
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 
 INSTALLED_APPS = [
@@ -34,6 +54,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "career_app.middleware.APIRequestAnalysisMiddleware",
 ]
 
 _DEFAULT_FRONTEND_ORIGINS = (
@@ -51,8 +72,20 @@ def _parse_origins(
 
 
 CORS_ALLOWED_ORIGINS = _parse_origins("CORS_ALLOWED_ORIGINS")
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    pattern.strip()
+    for pattern in os.getenv("CORS_ALLOWED_ORIGIN_REGEXES", "").split(",")
+    if pattern.strip()
+]
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = _parse_origins("CSRF_TRUSTED_ORIGINS")
+
+if _RENDER_HOSTNAME:
+    _render_origin = f"https://{_RENDER_HOSTNAME}"
+    if _render_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_render_origin)
+    if _render_origin not in CORS_ALLOWED_ORIGINS:
+        CORS_ALLOWED_ORIGINS.append(_render_origin)
 
 ROOT_URLCONF = "core_project.urls"
 
@@ -104,8 +137,17 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
+    },
+}
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+SERVE_MEDIA = _env_bool("SERVE_MEDIA", default=True)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Celery & Broker Settings
@@ -135,9 +177,14 @@ REST_FRAMEWORK = {
     ),
 }
 
-# Fix cross-origin session cookies so the frontend (served on a different port) can log in
-SESSION_COOKIE_SAMESITE = "Lax"
-SESSION_COOKIE_SECURE = False  # Set True in production with HTTPS
+# Cross-origin session cookies: use SameSite=None + Secure in HTTPS production (Vercel <-> Render)
+SESSION_COOKIE_SAMESITE = os.getenv(
+    "SESSION_COOKIE_SAMESITE", "Lax" if DEBUG else "None"
+)
+CSRF_COOKIE_SAMESITE = os.getenv("CSRF_COOKIE_SAMESITE", "Lax" if DEBUG else "None")
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # Structured logging so Celery task errors are visible in the console
 LOGGING = {
@@ -177,7 +224,9 @@ if not DEBUG:
     CSRF_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
-    SECURE_SSL_REDIRECT = True
-    SECURE_HSTS_SECONDS = 31536000
+    SECURE_SSL_REDIRECT = not _IS_TESTING and _env_bool(
+        "SECURE_SSL_REDIRECT", default=True
+    )
+    SECURE_HSTS_SECONDS = int(os.getenv("SECURE_HSTS_SECONDS", "31536000"))
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
