@@ -1,10 +1,9 @@
 import logging
 import os
 import tempfile
+from typing import Any
 
 from dotenv import load_dotenv
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 
 from .local_nlp import LocalNLPResumeParser
@@ -38,10 +37,10 @@ class ResumeAnalysis(BaseModel):
     summary: str = Field(
         default="", description="A short professional summary of the candidate"
     )
-    projects: list[str] = Field(
+    projects: list[str | dict[str, Any]] = Field(
         default=[], description="List of projects mentioned in the resume"
     )
-    experience: list[str] = Field(
+    experience: list[str | dict[str, Any]] = Field(
         default=[], description="List of work experiences or internships"
     )
     academic_records: list[dict] = Field(
@@ -74,6 +73,8 @@ def _analyze_resume_locally(resume_text: str) -> ResumeAnalysis:
 
 def analyze_resume(uploaded_file_bytes: bytes) -> ResumeAnalysis:
     """Safely extracts text from uploaded PDF bytes and prompts Gemini for structured analysis. Fallbacks to local NLP model."""
+    from langchain_community.document_loaders import PyPDFLoader
+
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp_file:
@@ -87,6 +88,9 @@ def analyze_resume(uploaded_file_bytes: bytes) -> ResumeAnalysis:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
 
+    if not resume_text.strip():
+        raise ValueError("Uploaded PDF contains no readable text.")
+
     api_key = os.getenv("GOOGLE_API_KEY")
 
     if not api_key:
@@ -94,6 +98,8 @@ def analyze_resume(uploaded_file_bytes: bytes) -> ResumeAnalysis:
         return _analyze_resume_locally(resume_text)
 
     try:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
         model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
         llm = ChatGoogleGenerativeAI(
             model=model_name,

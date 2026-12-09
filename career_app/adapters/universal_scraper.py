@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import html
 import logging
 import os
 import urllib.parse
@@ -11,6 +12,44 @@ from bs4 import BeautifulSoup
 NS = "Not Specified"
 
 logger = logging.getLogger(__name__)
+
+
+def _is_relevant_scraped_result(job_url: str, title: str, target_site: str) -> bool:
+    """Reject off-domain Bing bleed-through, non-ASCII SEO spam, and low-quality pages."""
+    if not job_url or len(title.strip()) <= 5:
+        return False
+    parsed = urllib.parse.urlparse(job_url)
+    host = parsed.netloc.lower()
+    if not host or parsed.scheme not in {"http", "https"}:
+        return False
+
+    # Enforce strict target-domain matching (allow official .gov.in portals for MMSKY schemes)
+    expected_root = target_site.split("/")[0].lower()
+    if expected_root == "mmsky.mp.gov.in":
+        domain_ok = host.endswith(".gov.in") or host == "mmsky.mp.gov.in"
+    else:
+        domain_ok = host == expected_root or host.endswith("." + expected_root)
+    if not domain_ok:
+        return False
+
+    # Reject non-ASCII spam (e.g. Chinese/Russian/Arabic unrelated Bing bleed-through)
+    non_ascii = sum(1 for ch in title if ord(ch) > 127)
+    if non_ascii > max(3, int(len(title) * 0.25)):
+        return False
+
+    title_lower = title.lower()
+    blocked_phrases = (
+        " jobs in ",
+        " jobs at ",
+        " salaries ",
+        " jobs:",
+        "lyrics",
+        "contact us",
+        "about youtube",
+        "combine pdf",
+        "combinar arquivos",
+    )
+    return not any(phrase in title_lower for phrase in blocked_phrases)
 
 
 class UniversalScraperAdapter:
@@ -121,36 +160,32 @@ class UniversalScraperAdapter:
                                             f"Error decoding base64 URL: {e}"
                                         )
 
-                        title = link_elem.text.strip()
-                        desc = caption_elem.text.strip() if caption_elem else ""
+                        title = html.unescape(link_elem.text.strip())
+                        desc = (
+                            html.unescape(caption_elem.text.strip())
+                            if caption_elem
+                            else ""
+                        )
 
-                        # Filter out aggregate search/category pages (e.g., "100 jobs in X")
-                        title_lower = title.lower()
-                        if (
-                            " jobs in " in title_lower
-                            or " jobs at " in title_lower
-                            or " salaries " in title_lower
-                            or " jobs:" in title_lower
-                        ):
+                        if not _is_relevant_scraped_result(job_url, title, site):
                             continue
 
-                        if len(title) > 5:
-                            results.append(
-                                {
-                                    "dedupe_hash": self._compute_hash(job_url),
-                                    "title": title[:100],
-                                    "provider": provider,
-                                    "opportunity_type": opp_type.capitalize(),
-                                    "is_free": True,
-                                    "stipend_or_cost": NS,
-                                    "mode": NS,
-                                    "location": NS,
-                                    "url": job_url,
-                                    "description": desc,
-                                    "eligibility": "Varies",
-                                    "skills": [query],
-                                }
-                            )
+                        results.append(
+                            {
+                                "dedupe_hash": self._compute_hash(job_url),
+                                "title": title[:100],
+                                "provider": provider,
+                                "opportunity_type": opp_type.capitalize(),
+                                "is_free": True,
+                                "stipend_or_cost": NS,
+                                "mode": NS,
+                                "location": NS,
+                                "url": job_url,
+                                "description": desc,
+                                "eligibility": "Varies",
+                                "skills": [query],
+                            }
+                        )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Bing scraping error for {site}: {e}")
         return results
@@ -231,15 +266,18 @@ class UniversalScraperAdapter:
                     results.append(
                         {
                             "dedupe_hash": self._compute_hash(video_url),
-                            "title": snippet.get("title", ""),
-                            "provider": f"YouTube - {snippet.get('channelTitle', '')}",
+                            "title": html.unescape(snippet.get("title", "")),
+                            "provider": f"YouTube - {html.unescape(snippet.get('channelTitle', ''))}",
                             "opportunity_type": "Course",
                             "is_free": True,
                             "stipend_or_cost": NS,
                             "mode": NS,
                             "location": NS,
                             "url": video_url,
-                            "description": snippet.get("description", "")[:200] + "...",
+                            "description": html.unescape(
+                                snippet.get("description", "")[:200]
+                            )
+                            + "...",
                             "eligibility": "Everyone",
                             "skills": [query],
                         }

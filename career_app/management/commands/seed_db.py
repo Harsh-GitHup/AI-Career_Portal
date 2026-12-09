@@ -1,5 +1,6 @@
 import json
 import os
+import urllib.parse
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
@@ -60,13 +61,38 @@ class Command(BaseCommand):
                     if mandatory_skills
                     else "General"
                 )
-                CourseRecommendation.objects.get_or_create(
+                course_title = course.get("course_name", "Unknown Course")
+                provider = course.get("provider", "Unknown Provider")
+                course_url = course.get("url", "").strip()
+                if not course_url:
+                    q = urllib.parse.quote_plus(course_title)
+                    prov_l = provider.lower()
+                    if "nptel" in prov_l or "swayam" in prov_l:
+                        course_url = f"https://swayam.gov.in/explorer?searchText={q}"
+                    elif "coursera" in prov_l:
+                        course_url = f"https://www.coursera.org/search?query={q}"
+                    elif "udemy" in prov_l:
+                        course_url = f"https://www.udemy.com/courses/search/?q={q}"
+                    elif "edx" in prov_l:
+                        course_url = f"https://www.edx.org/search?q={q}"
+                    elif "linkedin" in prov_l:
+                        course_url = (
+                            f"https://www.linkedin.com/learning/search?keywords={q}"
+                        )
+                    else:
+                        course_url = f"https://www.coursera.org/search?query={q}"
+
+                course_obj, created = CourseRecommendation.objects.get_or_create(
                     skill_name=target_skill,
-                    course_title=course.get("course_name", "Unknown Course"),
+                    course_title=course_title,
                     defaults={
-                        "provider": course.get("provider", "Unknown Provider"),
+                        "provider": provider,
+                        "url": course_url,
                     },
                 )
+                if not created and not course_obj.url:
+                    course_obj.url = course_url
+                    course_obj.save(update_fields=["url"])
 
             # Seed interview questions from JSON, with fallback
             interview_questions = item.get("interview_questions", [])

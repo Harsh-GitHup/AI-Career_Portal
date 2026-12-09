@@ -37,6 +37,9 @@ class OpportunitySerializer(serializers.ModelSerializer):
         )
 
     def get_has_cover_letter(self, obj):
+        cover_letter_opp_ids = self.context.get("cover_letter_opp_ids")
+        if cover_letter_opp_ids is not None:
+            return obj.id in cover_letter_opp_ids
         request = self.context.get("request")
         if not request or not request.user.is_authenticated:
             return False

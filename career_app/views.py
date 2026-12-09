@@ -5,7 +5,8 @@ import traceback
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
-from django.db.models import Q
+from django.db import connection
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt
@@ -17,7 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .local_nlp import evaluate_local_interview_answer, generate_local_cover_letter
-from .ml_pipeline import analyze_resume
+from .ml_pipeline import analyze_resume, calculate_opportunity_relevance
 from .models import (
     AcademicRecord,
     CareerRole,
@@ -38,6 +39,43 @@ from .serializers import (
 from .tasks import run_universal_scraper
 
 logger = logging.getLogger(__name__)
+
+
+def _cover_letter_opp_ids_for_user(user) -> set[int]:
+    """Precompute opportunity IDs with generated cover letters to avoid N+1 serializer queries."""
+    if not user or not user.is_authenticated:
+        return set()
+    return set(
+        ProfileMatch.objects.filter(profile__user=user)
+        .exclude(cover_letter="")
+        .values_list("opportunity_id", flat=True)
+    )
+
+
+def _sync_profile_matches_inline(profile: StudentProfile) -> int:
+    """Compute ProfileMatch rows synchronously against active catalog opportunities."""
+    active_opps = Opportunity.objects.filter(is_active=True).prefetch_related(
+        "required_skills"
+    )
+    matched = 0
+    for opp in active_opps:
+        score, matching_skills, reasoning = calculate_opportunity_relevance(
+            candidate_skills=profile.current_skills or [],
+            target_role=profile.target_role or "",
+            opportunity=opp,
+        )
+        if score >= 30.0 or opp.opportunity_type == "Scheme":
+            ProfileMatch.objects.update_or_create(
+                profile=profile,
+                opportunity=opp,
+                defaults={
+                    "relevance_score": score,
+                    "matching_skills": matching_skills,
+                    "reasoning": reasoning,
+                },
+            )
+            matched += 1
+    return matched
 
 
 class StudentProfileViewSet(viewsets.ModelViewSet):
@@ -78,10 +116,27 @@ class UploadResumeAPIView(APIView):
             return Response(
                 {"error": "No PDF file supplied."}, status=status.HTTP_400_BAD_REQUEST
             )
+        if not str(getattr(resume_file, "name", "")).lower().endswith(".pdf"):
+            return Response(
+                {"error": "Only PDF files (.pdf) are supported."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if getattr(resume_file, "size", 0) == 0:
+            return Response(
+                {"error": "Uploaded PDF file is empty."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if getattr(resume_file, "size", 0) > 10 * 1024 * 1024:
+            return Response(
+                {"error": "PDF file size must be 10 MB or smaller."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         try:
             # 1. AI Parsing Pipeline
-            analysis = analyze_resume(resume_file.read())
+            pdf_bytes = resume_file.read()
+            resume_file.seek(0)
+            analysis = analyze_resume(pdf_bytes)
 
             # 2. Persist to DB (bind only to authenticated user; never trust client-supplied user_id)
             user_obj = request.user if request.user.is_authenticated else None
@@ -134,27 +189,37 @@ class UploadResumeAPIView(APIView):
                     readiness_score=profile.readiness_score,
                 )
 
-            # Save academic records (profile must be saved first so FK exists)
-            profile.academics.all().delete()
-            for record in analysis.academic_records:
-                try:
-                    AcademicRecord.objects.create(
-                        student=profile,
-                        degree=str(record.get("degree", "Unknown Degree"))[:150],
-                        institution=str(
-                            record.get("institution", "Unknown Institution")
-                        )[:200],
-                        graduation_year=int(record.get("graduation_year", 2024)),
-                        cgpa=float(record.get("cgpa", 0.0)),
-                    )
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"Failed to save academic record {record}: {e}")
+            # Save academic records only when the resume yielded parsed records
+            if analysis.academic_records:
+                profile.academics.all().delete()
+                for record in analysis.academic_records:
+                    try:
+                        AcademicRecord.objects.create(
+                            student=profile,
+                            degree=str(record.get("degree", "Unknown Degree"))[:150],
+                            institution=str(
+                                record.get("institution", "Unknown Institution")
+                            )[:200],
+                            graduation_year=int(record.get("graduation_year", 2024)),
+                            cgpa=float(record.get("cgpa", 0.0)),
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"Failed to save academic record {record}: {e}")
 
-            # 3. Trigger Celery Asynchronous Scraper (which chains match scoring)
+            # Refresh stale unbookmarked/un-lettered matches before queueing or inline scoring
+            ProfileMatch.objects.filter(
+                profile=profile, is_bookmarked=False, cover_letter=""
+            ).delete()
+
+            # 3. Trigger Celery Asynchronous Scraper, or score active catalog inline if Redis is down
             try:
                 run_universal_scraper.delay(profile.id)
             except Exception as e:  # noqa: BLE001
-                logger.warning(f"Background tasks skipped (Redis may be down): {e}")
+                logger.warning(
+                    "Background tasks skipped (Redis may be down); running inline match scoring: %s",
+                    e,
+                )
+                _sync_profile_matches_inline(profile)
 
             academics_payload = [
                 {
@@ -240,16 +305,27 @@ class CoverLetterHistoryAPIView(generics.ListAPIView):
 
     def get_queryset(self):
         return (
-            ProfileMatch.objects.filter(profile__user=self.request.user)
+            ProfileMatch.objects.filter(
+                profile__user=self.request.user, opportunity__is_active=True
+            )
             .exclude(cover_letter="")
+            .select_related("opportunity")
+            .prefetch_related("opportunity__required_skills")
             .order_by("-created_at")
         )
+
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["cover_letter_opp_ids"] = _cover_letter_opp_ids_for_user(self.request.user)
+        return ctx
 
 
 class OpportunityListAPIView(generics.ListAPIView):
     """Search and filter catalog of opportunities."""
 
-    queryset = Opportunity.objects.filter(is_active=True)
+    queryset = Opportunity.objects.filter(is_active=True).prefetch_related(
+        "required_skills"
+    )
     serializer_class = OpportunitySerializer
     filter_backends = (
         filters.SearchFilter,
@@ -268,17 +344,19 @@ class OpportunityListAPIView(generics.ListAPIView):
     )
     ordering = ("-created_at",)
 
-    def get_queryset(self):
-        search_query = self.request.query_params.get("search")
-        if search_query:
-            # Note: We rely on the Celery background worker to populate opportunities.
-            # Inline blocking scraping is removed to prevent 'database is locked' errors on SQLite.
-            pass
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["cover_letter_opp_ids"] = _cover_letter_opp_ids_for_user(self.request.user)
+        return ctx
 
-        qs = Opportunity.objects.filter(is_active=True)
+    def get_queryset(self):
+        qs = Opportunity.objects.filter(is_active=True).prefetch_related(
+            "required_skills"
+        )
         opp_type = self.request.query_params.get("type")
         is_free = self.request.query_params.get("is_free")
         provider = self.request.query_params.get("provider")
+        ordering_param = self.request.query_params.get("ordering", "").strip()
 
         if opp_type:
             qs = qs.filter(opportunity_type__icontains=opp_type)
@@ -286,23 +364,27 @@ class OpportunityListAPIView(generics.ListAPIView):
             qs = qs.filter(provider__istartswith=provider)
         if is_free is not None and is_free != "":
             qs = qs.filter(is_free=(is_free.lower() == "true"))
+        if ordering_param == "deadline":
+            qs = qs.order_by(F("deadline").asc(nulls_last=True), "-created_at")
         return qs.distinct()
 
 
 class OpportunityTypesAPIView(APIView):
     def get(self, request, *args, **kwargs):
         types = (
-            Opportunity.objects.exclude(opportunity_type="")
+            Opportunity.objects.filter(is_active=True)
+            .exclude(opportunity_type="")
             .values_list("opportunity_type", flat=True)
             .distinct()
         )
-        return Response([t for t in types])
+        return Response(sorted(t for t in types))
 
 
 class OpportunityProvidersAPIView(APIView):
     def get(self, request, *args, **kwargs):
         raw_providers = (
-            Opportunity.objects.exclude(provider="")
+            Opportunity.objects.filter(is_active=True)
+            .exclude(provider="")
             .values_list("provider", flat=True)
             .distinct()
         )
@@ -328,18 +410,34 @@ class RecommendedMatchesAPIView(APIView):
                 user=request.user, target_role="Undecided"
             )
 
-        matches = ProfileMatch.objects.filter(profile=profile).select_related(
-            "opportunity"
+        matches = list(
+            ProfileMatch.objects.filter(profile=profile, opportunity__is_active=True)
+            .select_related("opportunity")
+            .prefetch_related("opportunity__required_skills")
+            .order_by("-is_bookmarked", "-relevance_score")
         )
 
-        # Categorize matches for the frontend
-        schemes = [m for m in matches if m.opportunity.opportunity_type == "Scheme"]
-        others = [m for m in matches if m.opportunity.opportunity_type != "Scheme"]
+        schemes_all = [m for m in matches if m.opportunity.opportunity_type == "Scheme"]
+        others_all = [m for m in matches if m.opportunity.opportunity_type != "Scheme"]
 
+        # Always preserve every bookmarked item while keeping payload bounded for fast responses
+        schemes = [m for m in schemes_all if m.is_bookmarked] + [
+            m for m in schemes_all if not m.is_bookmarked
+        ][:20]
+        others = [m for m in others_all if m.is_bookmarked] + [
+            m for m in others_all if not m.is_bookmarked
+        ][:25]
+
+        ctx = {
+            "request": request,
+            "cover_letter_opp_ids": _cover_letter_opp_ids_for_user(request.user),
+        }
         return Response(
             {
-                "schemes": ProfileMatchSerializer(schemes, many=True).data,
-                "opportunities": ProfileMatchSerializer(others, many=True).data,
+                "schemes": ProfileMatchSerializer(schemes, many=True, context=ctx).data,
+                "opportunities": ProfileMatchSerializer(
+                    others, many=True, context=ctx
+                ).data,
             }
         )
 
@@ -395,7 +493,7 @@ class ChatbotAPIView(APIView):
     permission_classes = (IsAuthenticated,)
 
     def post(self, request, *args, **kwargs):
-        message = request.data.get("message")
+        message = str(request.data.get("message") or "").strip()
         if not message:
             return Response(
                 {"error": "Message is required"}, status=status.HTTP_400_BAD_REQUEST
@@ -451,28 +549,40 @@ class ChatbotAPIView(APIView):
 
         # --- LOCAL NLP FALLBACK ---
         local_context = "I am CareerAI, your local career assistant! "
+        profile_obj = None
         if profile_id:
-            try:
-                profile = StudentProfile.objects.get(id=profile_id)
-                local_context += (
-                    f"I see you're interested in being a {profile.target_role}. "
-                )
-            except StudentProfile.DoesNotExist:
-                pass
+            profile_obj = StudentProfile.objects.filter(id=profile_id).first()
+            if profile_obj:
+                local_context += f"I see you're targeting {profile_obj.target_role or 'your next role'}. "
 
         msg_lower = message.lower()
         if any(word in msg_lower for word in ["hello", "hi", "hey"]):
             ai_text = f"{local_context}How can I help you with your career goals today?"
+        elif any(
+            word in msg_lower for word in ["gap", "skill", "missing", "readiness"]
+        ):
+            if profile_obj and profile_obj.skill_gaps:
+                gaps_list = ", ".join(profile_obj.skill_gaps[:5])
+                ai_text = (
+                    f"{local_context}Your current readiness score is "
+                    f"{profile_obj.readiness_score}/100. Focus on closing these skill gaps: "
+                    f"{gaps_list}. Open the Courses tab to find matched learning paths."
+                )
+            else:
+                ai_text = "Upload your resume PDF in My Profile so I can evaluate your skills, skill gaps, and readiness score."
         elif any(word in msg_lower for word in ["resume", "cv"]):
             ai_text = "I recommend highlighting your technical skills at the top of your resume and quantifying your achievements with metrics."
         elif any(word in msg_lower for word in ["interview", "prep"]):
             ai_text = "For interviews, always use the STAR method (Situation, Task, Action, Result) to structure your behavioral answers."
         elif any(word in msg_lower for word in ["course", "learn", "study"]):
-            ai_text = "I recommend checking out SWAYAM or NPTEL for certified courses. I can match you with specific courses if you upload your resume."
+            ai_text = "I recommend checking out SWAYAM or NPTEL for certified courses. Open the Courses tab to filter courses by your missing skills."
         elif any(word in msg_lower for word in ["job", "internship", "scheme"]):
-            ai_text = "You can browse the Opportunity Hub tab to see the latest jobs, internships, and government schemes matching your profile."
+            ai_text = "You can browse the Jobs & Internships and Govt. Schemes tabs to see opportunities matched to your profile."
         else:
-            ai_text = "That's an interesting point! I am currently running on my lightweight offline model due to high demand, but I recommend uploading your resume to get the most tailored career advice."
+            ai_text = (
+                f"{local_context}I am running on my offline assistant right now—ask me about "
+                "your resume, skill gaps, courses, mock interview prep, or matched opportunities."
+            )
 
         return Response({"response": ai_text})
 
@@ -480,8 +590,13 @@ class ChatbotAPIView(APIView):
 @method_decorator(csrf_exempt, name="dispatch")
 class LoginAPIView(APIView):
     def post(self, request, *args, **kwargs):
-        username = request.data.get("username")
-        password = request.data.get("password")
+        username = str(request.data.get("username") or "").strip()
+        password = str(request.data.get("password") or "")
+        if not username or not password:
+            return Response(
+                {"error": "Username and password are required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         user = authenticate(username=username, password=password)
         if user is not None:
@@ -504,13 +619,18 @@ class LoginAPIView(APIView):
 @method_decorator(csrf_exempt, name="dispatch")
 class RegisterAPIView(APIView):
     def post(self, request, *args, **kwargs):
-        username = request.data.get("username")
-        password = request.data.get("password")
-        email = request.data.get("email", "")
+        username = str(request.data.get("username") or "").strip()
+        password = str(request.data.get("password") or "")
+        email = str(request.data.get("email") or "").strip()
 
         if not username or not password:
             return Response(
                 {"error": "Username and password are required"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(password) < 6:
+            return Response(
+                {"error": "Password must be at least 6 characters long."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -541,6 +661,25 @@ class LogoutAPIView(APIView):
         return Response(
             {"message": "Successfully logged out"}, status=status.HTTP_200_OK
         )
+
+
+class HealthCheckAPIView(APIView):
+    """Lightweight health check for Render and load balancers."""
+
+    permission_classes = (AllowAny,)
+
+    def get(self, request, *args, **kwargs):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Health check database failure: %s", exc)
+            return Response(
+                {"status": "degraded", "database": "error"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({"status": "ok", "database": "ok"}, status=status.HTTP_200_OK)
 
 
 class AuthMeAPIView(APIView):
@@ -587,10 +726,13 @@ class CareerPathsAPIView(APIView):
 
     def get(self, request, *args, **kwargs):
         user_skills: list[str] = []
+        raw_skills_param = request.query_params.get("skills", "").strip()
         if request.user.is_authenticated:
             profile = StudentProfile.objects.filter(user=request.user).first()
             if profile and isinstance(profile.current_skills, list):
                 user_skills = profile.current_skills
+        elif raw_skills_param:
+            user_skills = [s.strip() for s in raw_skills_param.split(",") if s.strip()]
 
         normalized_user_skills = {
             str(skill).strip().casefold() for skill in user_skills if str(skill).strip()
@@ -781,8 +923,8 @@ class InterviewEvaluationAPIView(APIView):
     permission_classes = (IsAuthenticated,)
 
     def post(self, request, *args, **kwargs):
-        question = request.data.get("question")
-        answer = request.data.get("answer")
+        question = str(request.data.get("question") or "").strip()
+        answer = str(request.data.get("answer") or "").strip()
 
         if not question or not answer:
             return Response(
@@ -790,7 +932,16 @@ class InterviewEvaluationAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        analysis_id = request.data.get("analysis_id")
+        raw_analysis_id = request.data.get("analysis_id")
+        analysis_id = None
+        if raw_analysis_id not in (None, ""):
+            try:
+                analysis_id = int(raw_analysis_id)
+            except (TypeError, ValueError):
+                return Response(
+                    {"error": "analysis_id must be a valid integer."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         feedback = None
         api_key = os.getenv("GOOGLE_API_KEY")
         model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
