@@ -5,10 +5,12 @@ const API_BASE_URL = (configuredApiBaseUrl || (
         ? `${window.location.protocol}//${window.location.hostname}:8000/api`
         : '/api'
 )).replace(/\/$/, '');
+const BACKEND_ORIGIN = API_BASE_URL.replace(/\/api$/, '');
 const GOOGLE_CLIENT_ID = window.CAREERAI_CONFIG?.googleClientId
     || document.querySelector('meta[name="careerai-google-client-id"]')?.content
     || '';
 let currentUserId = localStorage.getItem('user_id');
+let currentProfileId = null;
 let currentPage = 1;
 
 function escapeHtml(value) {
@@ -35,6 +37,58 @@ function encodeInlineValue(value) {
     return encodeURIComponent(String(value ?? ''));
 }
 
+function resolveMediaUrl(value) {
+    if (!value) return '#';
+    if (String(value).startsWith('/')) {
+        return safeExternalUrl(`${BACKEND_ORIGIN}${value}`);
+    }
+    return safeExternalUrl(value);
+}
+
+function formatStructuredEntry(entry) {
+    if (typeof entry === 'string') {
+        return escapeHtml(entry);
+    }
+    if (!entry || typeof entry !== 'object') {
+        return '';
+    }
+    const title = escapeHtml(entry.title || 'Untitled');
+    const sub = escapeHtml(entry.tech_stack || entry.company || '');
+    const duration = escapeHtml(entry.duration || '');
+    const desc = escapeHtml(entry.description || '');
+    const meta = [sub, duration].filter(Boolean).join(' • ');
+    return `<div class="p-3 bg-slate-50 rounded-lg border border-slate-100">
+        <div class="font-semibold text-slate-800">${title}</div>
+        ${meta ? `<div class="text-xs text-indigo-600 mt-0.5">${meta}</div>` : ''}
+        ${desc ? `<p class="text-xs text-slate-600 mt-1">${desc}</p>` : ''}
+    </div>`;
+}
+
+function setLoggedInControls(username) {
+    document.getElementById('loginBtn').classList.add('hidden');
+    const profileControls = document.getElementById('userProfileControls');
+    profileControls.classList.remove('hidden');
+    profileControls.classList.add('flex');
+    document.getElementById('loggedInUser').innerText = username;
+    document.getElementById('tab-saved').classList.remove('hidden');
+    document.getElementById('tab-history').classList.remove('hidden');
+}
+
+function clearLoggedOutControls() {
+    currentUserId = null;
+    currentProfileId = null;
+    localStorage.removeItem('user_id');
+    localStorage.removeItem('username');
+    localStorage.removeItem('saved_resume_pdf');
+    document.getElementById('loginBtn').classList.remove('hidden');
+    document.getElementById('tab-saved').classList.add('hidden');
+    document.getElementById('tab-history').classList.add('hidden');
+    const profileControls = document.getElementById('userProfileControls');
+    profileControls.classList.add('hidden');
+    profileControls.classList.remove('flex');
+    document.getElementById('loggedInUser').innerText = '';
+}
+
 function formatDate(value, includeTime = false) {
     if (!value) return 'Date unavailable';
     const date = new Date(value);
@@ -44,24 +98,48 @@ function formatDate(value, includeTime = false) {
         : { dateStyle: 'medium' });
 }
 
-window.onload = () => {
-    const savedUsername = localStorage.getItem('username');
-    if (currentUserId && savedUsername) {
-        document.getElementById('loginBtn').classList.add('hidden');
-        const profileControls = document.getElementById('userProfileControls');
-        profileControls.classList.remove('hidden');
-        profileControls.classList.add('flex');
-        document.getElementById('loggedInUser').innerText = savedUsername;
-        document.getElementById('tab-saved').classList.remove('hidden');
-        document.getElementById('tab-history').classList.remove('hidden');
-
-        // Dynamically fetch profile data
-        fetchProfile();
-    }
-
+window.onload = async () => {
+    await syncAuthSession();
     fetchDynamicTypes();
     fetchDynamicProviders();
+    fetchCareerPaths();
 };
+
+async function syncAuthSession() {
+    try {
+        const res = await fetch(`${API_BASE_URL}/auth/me/`, {
+            credentials: 'include'
+        });
+        if (res.ok) {
+            const data = await res.json();
+            if (data.authenticated && data.user_id) {
+                const username = data.username || data.email || 'Student';
+                currentUserId = data.user_id;
+                localStorage.setItem('user_id', data.user_id);
+                localStorage.setItem('username', username);
+                setLoggedInControls(username);
+                if (data.profile) {
+                    currentProfileId = data.profile.id || null;
+                    document.getElementById('page-title').innerText = `Welcome, ${data.profile.full_name || username}`;
+                    fetchRecommendations();
+                } else {
+                    fetchProfile();
+                }
+                return;
+            }
+            clearLoggedOutControls();
+            return;
+        }
+    } catch (e) {
+        console.warn("Session sync skipped:", e);
+    }
+
+    const savedUsername = localStorage.getItem('username');
+    if (currentUserId && savedUsername) {
+        setLoggedInControls(savedUsername);
+        fetchProfile();
+    }
+}
 
 // Preview will only show the most recently uploaded resume in the active session.
 async function renderPDF(source) {
@@ -130,6 +208,7 @@ async function fetchProfile() {
             const data = await res.json();
             const profiles = data.results || data;
             if (profiles.length > 0) {
+                currentProfileId = profiles[0].id || currentProfileId;
                 // Do not auto-populate the dashboard with historical data.
                 // Just set the welcome banner with the user's name.
                 document.getElementById('page-title').innerText = `Welcome, ${profiles[0].full_name || localStorage.getItem('username')}`;
@@ -160,7 +239,8 @@ async function fetchProfile() {
 }
 
 function populateDashboard(profile) {
-    document.getElementById('page-title').innerText = `Welcome, ${profile.full_name || localStorage.getItem('username')}`;
+    currentProfileId = profile.profile_id || profile.id || currentProfileId;
+    document.getElementById('page-title').innerText = `Welcome, ${profile.full_name || localStorage.getItem('username') || 'Student'}`;
     document.getElementById('targetRole').innerText = profile.target_role || "Not Set";
     document.getElementById('targetSub').innerText = profile.target_role ? "Analysis complete! We've successfully mapped your skills against industry benchmarks for this role." : "Upload your resume to let our AI extract validated skills and match you with industry benchmarks.";
     document.getElementById('readinessScore').innerText = `${profile.readiness_score || 0}%`;
@@ -200,6 +280,27 @@ function populateDashboard(profile) {
     } else {
         tipsList.innerHTML = `<li class="p-4 bg-gray-50 rounded-lg text-sm text-gray-700 border-l-4 border-indigo-500">Upload a resume to generate specific formatting and quantitative metric improvements.</li>`;
     }
+
+    const structuredContainer = document.getElementById('structuredResumeSummary');
+    if (structuredContainer) {
+        const blocks = [];
+        const academics = profile.academic_records || profile.academics || [];
+        if (academics.length > 0) {
+            blocks.push(`<div><div class="text-xs font-bold text-slate-400 uppercase mb-1.5">Education</div>${academics.map(a => `<div class="p-2.5 bg-slate-50 rounded-lg mb-1.5"><span class="font-semibold text-slate-800">${escapeHtml(a.degree || 'Degree')}</span> &mdash; ${escapeHtml(a.institution || 'Institution')} (${escapeHtml(a.graduation_year || '')}${a.cgpa ? `, CGPA ${escapeHtml(a.cgpa)}` : ''})</div>`).join('')}</div>`);
+        }
+        if (profile.projects && profile.projects.length > 0) {
+            blocks.push(`<div><div class="text-xs font-bold text-slate-400 uppercase mb-1.5">Projects (${profile.projects.length})</div><div class="space-y-1.5">${profile.projects.map(formatStructuredEntry).join('')}</div></div>`);
+        }
+        if (profile.experience && profile.experience.length > 0) {
+            blocks.push(`<div><div class="text-xs font-bold text-slate-400 uppercase mb-1.5">Experience (${profile.experience.length})</div><div class="space-y-1.5">${profile.experience.map(formatStructuredEntry).join('')}</div></div>`);
+        }
+        structuredContainer.innerHTML = blocks.length > 0
+            ? blocks.join('')
+            : '<p class="text-slate-400">No structured projects, experience, or education extracted yet.</p>';
+    }
+
+    fetchCareerPaths(profile.current_skills || profile.extracted_skills || []);
+    fetchRecommendedCourses(profile.recommended_courses || []);
 
     // Mock Interview
     const interviewContainer = document.getElementById('interviewQuestionsContainer');
@@ -246,8 +347,73 @@ function populateDashboard(profile) {
     }
 }
 
+async function fetchCareerPaths(skills = []) {
+    const container = document.getElementById('careerPathsContainer');
+    if (!container) return;
+    try {
+        let url = `${API_BASE_URL}/career-paths/`;
+        if (!currentUserId && Array.isArray(skills) && skills.length > 0) {
+            url += `?skills=${encodeURIComponent(skills.join(','))}`;
+        }
+        const res = await fetch(url, { credentials: 'include' });
+        if (!res.ok) return;
+        const paths = await res.json();
+        if (!Array.isArray(paths) || paths.length === 0) {
+            container.innerHTML = '<p class="text-slate-400">No career roles seeded yet.</p>';
+            return;
+        }
+        container.innerHTML = paths.slice(0, 4).map(role => `
+            <div class="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                <div class="flex justify-between items-center font-semibold text-slate-800">
+                    <span>${escapeHtml(role.title)}</span>
+                    <span class="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">${role.match_score || 0}% match</span>
+                </div>
+                ${(role.missing_skills || []).length > 0 ? `<div class="text-xs text-rose-600 mt-1">Gaps: ${escapeHtml(role.missing_skills.slice(0, 4).join(', '))}</div>` : `<div class="text-xs text-emerald-600 mt-1">All core skills matched</div>`}
+            </div>
+        `).join('');
+    } catch (e) {
+        console.warn("fetchCareerPaths error:", e);
+    }
+}
+
+async function fetchRecommendedCourses(inlineCourses = [], skillFilter = '') {
+    const container = document.getElementById('recommendedCoursesContainer');
+    if (!container) return;
+    try {
+        let url = `${API_BASE_URL}/courses/`;
+        if (skillFilter) {
+            url += `?skill=${encodeURIComponent(skillFilter)}`;
+        } else if (currentUserId) {
+            url += '?gaps_only=true';
+        }
+        const res = await fetch(url, { credentials: 'include' });
+        const payload = res.ok ? await res.json() : [];
+        const dbCourses = Array.isArray(payload) ? payload : (payload.results || []);
+        const combined = dbCourses.length > 0 ? dbCourses : inlineCourses;
+        if (!combined || combined.length === 0) {
+            container.innerHTML = '<p class="text-slate-400">Upload a resume to load personalized gap courses.</p>';
+            return;
+        }
+        container.innerHTML = combined.slice(0, 5).map(c => {
+            const title = escapeHtml(c.course_title || c.title || 'Recommended Course');
+            const provider = escapeHtml(c.provider || c.skill_name || 'Course');
+            const link = safeExternalUrl(c.url);
+            return `<div class="p-3 bg-indigo-50/50 rounded-lg border border-indigo-100 flex items-center justify-between gap-3">
+                <div>
+                    <div class="font-semibold text-slate-800">${title}</div>
+                    <div class="text-xs text-indigo-600">${provider}</div>
+                </div>
+                ${link !== '#' ? `<a href="${link}" target="_blank" rel="noopener noreferrer" class="text-xs font-bold text-indigo-700 underline shrink-0">Explore &rarr;</a>` : ''}
+            </div>`;
+        }).join('');
+    } catch (e) {
+        console.warn("fetchRecommendedCourses error:", e);
+    }
+}
+
 function searchOpportunity(query) {
     query = decodeURIComponent(query);
+    fetchRecommendedCourses([], query);
     switchTab('opportunities');
     document.getElementById('searchOpp').value = query;
     document.getElementById('typeOpp').value = "Course";
@@ -578,12 +744,12 @@ async function sendChat() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ message: msg })
+            body: JSON.stringify({ message: msg, profile_id: currentProfileId })
         });
         const data = await res.json();
         const assistantMessage = document.createElement('div');
         assistantMessage.className = 'bg-white p-3 rounded-lg border border-gray-100 w-3/4 shadow-md mb-3 text-gray-800 leading-relaxed';
-        assistantMessage.textContent = res.ok ? (data.response || 'No response received.') : (data.error || 'Unable to get a response.');
+        assistantMessage.textContent = res.ok ? (data.response || 'No response received.') : (data.error || data.detail || 'Unable to get a response.');
         history.appendChild(assistantMessage);
         history.scrollTop = history.scrollHeight;
     } catch (e) {
@@ -602,9 +768,6 @@ async function uploadResume() {
 
     const formData = new FormData();
     formData.append('resume', input.files[0]);
-    if (currentUserId) {
-        formData.append('user_id', currentUserId);
-    }
 
     const reader = new FileReader();
     reader.onload = async function (e) {
@@ -620,7 +783,7 @@ async function uploadResume() {
             body: formData
         });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Failed to process resume.");
+        if (!response.ok) throw new Error(data.error || data.detail || "Failed to process resume.");
 
         showToast("Resume analyzed successfully!", "success");
         populateDashboard(data);
@@ -990,6 +1153,22 @@ function openAnalysisModal(historyIdx) {
         </div>
     ` : '';
 
+    const structuredHistoryBlocks = [];
+    if (item.projects && item.projects.length > 0) {
+        structuredHistoryBlocks.push(`
+            <div class="mt-8 pt-6 border-t border-gray-100">
+                <h5 class="text-lg font-bold text-slate-900 mb-4">Extracted Projects (${item.projects.length})</h5>
+                <div class="space-y-3">${item.projects.map(formatStructuredEntry).join('')}</div>
+            </div>`);
+    }
+    if (item.experience && item.experience.length > 0) {
+        structuredHistoryBlocks.push(`
+            <div class="mt-8 pt-6 border-t border-gray-100">
+                <h5 class="text-lg font-bold text-slate-900 mb-4">Work Experience (${item.experience.length})</h5>
+                <div class="space-y-3">${item.experience.map(formatStructuredEntry).join('')}</div>
+            </div>`);
+    }
+
     const contentHtml = `
         <div class="flex flex-col md:flex-row justify-between items-start mb-6 border-b border-gray-50 pb-6">
             <div>
@@ -1012,6 +1191,7 @@ function openAnalysisModal(historyIdx) {
             </div>
         </div>
         
+        ${structuredHistoryBlocks.join('')}
         ${improvementsSection}
         ${skillGapSection}
         ${interviewSection}
@@ -1019,7 +1199,7 @@ function openAnalysisModal(historyIdx) {
         ${item.resume_file ? `
         <div class="mt-8 pt-6 border-t border-gray-50 flex justify-between items-center">
             <span class="text-sm font-bold text-slate-500 uppercase tracking-widest"><i class="fa-solid fa-paperclip mr-2"></i> Original Document</span>
-            <a href="${safeExternalUrl(item.resume_file)}" target="_blank" rel="noopener noreferrer" class="text-sm font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-4 py-2 rounded-lg transition-colors flex items-center shadow-sm">
+            <a href="${resolveMediaUrl(item.resume_file)}" target="_blank" rel="noopener noreferrer" class="text-sm font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-4 py-2 rounded-lg transition-colors flex items-center shadow-sm">
                 View PDF <i class="fa-solid fa-arrow-up-right-from-square ml-2"></i>
             </a>
         </div>` : ''}
@@ -1379,7 +1559,7 @@ async function submitInterviewAnswer(idx, question, analysisId = null) {
             feedbackContainer.innerHTML = `<i class="fa-solid fa-square-poll-vertical text-emerald-600 text-lg mb-2"></i><br/>${formattedFeedback}`;
         } else {
             feedbackContainer.classList.add('bg-rose-50', 'text-rose-800');
-            feedbackContainer.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(data.error || 'Unable to evaluate answer.')}`;
+            feedbackContainer.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(data.error || data.detail || 'Unable to evaluate answer.')}`;
         }
     } catch (e) {
         console.error(e);
