@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import tempfile
 from typing import Any
 
@@ -71,19 +72,64 @@ def _analyze_resume_locally(resume_text: str) -> ResumeAnalysis:
     )
 
 
+def _is_word_per_line_text(text: str) -> bool:
+    """Detect PDF text where extract_text placed nearly every word on its own line."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 20:
+        return False
+    single_word = sum(1 for ln in lines if len(ln.split()) <= 1)
+    return (single_word / len(lines)) > 0.55
+
+
+def _extract_layout_pdf_text(pdf_path: str) -> str:
+    """Re-extract PDF pages in layout mode, normalizing column spacing and punctuation."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(pdf_path)
+    page_texts: list[str] = []
+    for page in reader.pages:
+        raw = page.extract_text(extraction_mode="layout") or ""
+        cleaned_lines: list[str] = []
+        for line in raw.splitlines():
+            stripped = re.sub(r"\s{2,}", " ", line).strip()
+            if not stripped:
+                continue
+            stripped = re.sub(
+                r"(?<!http)(?<!https)([,;:])([A-Za-z0-9])", r"\1 \2", stripped
+            )
+            stripped = re.sub(
+                r"(\d{4})\s*-\s*(Present|Current)",
+                r"\1 - \2",
+                stripped,
+                flags=re.IGNORECASE,
+            )
+            stripped = re.sub(r"\s+-([A-Z]{2,})", r" - \1", stripped)
+            cleaned_lines.append(stripped)
+        page_texts.append("\n".join(cleaned_lines))
+    return "\n".join(page_texts)
+
+
+def _extract_raw_pdf_text(file_path: str) -> str:
+    """Extract raw text page by page from a PDF file via pypdf."""
+    import pypdf
+
+    reader = pypdf.PdfReader(file_path)
+    return "\n".join(page.extract_text() or "" for page in reader.pages)
+
+
 def analyze_resume(uploaded_file_bytes: bytes) -> ResumeAnalysis:
     """Safely extracts text from uploaded PDF bytes and prompts Gemini for structured analysis. Fallbacks to local NLP model."""
-    from langchain_community.document_loaders import PyPDFLoader
-
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp_file:
             temp_file.write(uploaded_file_bytes)
             temp_path = temp_file.name
 
-        loader = PyPDFLoader(file_path=temp_path)
-        docs = loader.load()
-        resume_text = "\n".join([doc.page_content for doc in docs])
+        resume_text = _extract_raw_pdf_text(temp_path)
+        if _is_word_per_line_text(resume_text):
+            layout_text = _extract_layout_pdf_text(temp_path)
+            if layout_text.strip() and not _is_word_per_line_text(layout_text):
+                resume_text = layout_text
     finally:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)

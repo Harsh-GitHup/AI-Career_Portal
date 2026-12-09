@@ -29,6 +29,7 @@ _SKILL_TAXONOMY: list[tuple[str, str]] = [
     ("C++", r"(?<![a-z0-9])c\+\+(?![a-z0-9])"),
     ("C#", r"(?<![a-z0-9])c#(?![a-z0-9])"),
     ("Go", r"(?<![a-z0-9])golang(?![a-z0-9])"),
+    ("PHP", r"(?<![a-z0-9])php(?![a-z0-9])"),
     ("Django", r"(?<![a-z0-9])django(?![a-z0-9])"),
     (
         "Django REST Framework",
@@ -317,6 +318,7 @@ _SECTION_ALIASES: dict[str, str] = {
     "career history": "experience",
     "project": "projects",
     "projects": "projects",
+    "university projects": "projects",
     "key projects": "projects",
     "academic projects": "projects",
     "personal projects": "projects",
@@ -342,10 +344,14 @@ _SECTION_ALIASES: dict[str, str] = {
     "honors & achievements": "achievements",
     "honors & awards": "achievements",
     "publications": "achievements",
+    "activities": "achievements",
+    "extracurricular activities": "achievements",
     "personal details": "personal",
     "personal information": "personal",
     "personal profile": "personal",
     "linkedin | portfolio | github": "extra",
+    "additional": "extra",
+    "additional information": "extra",
     "declaration": "extra",
     "languages": "extra",
     "hobbies": "extra",
@@ -358,10 +364,12 @@ _SECTION_ALIASES: dict[str, str] = {
 
 _BULLET_PREFIX_RE = re.compile(r"^[•●◦▪▫▸▹◇\-*]\s*")
 _DATE_RANGE_RE = re.compile(
-    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
     r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
     r"\s+(?:'\d{2}|\d{4})\s*[–—\-to]+\s*(?:present|current|"
-    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(?:'\d{2}|\d{4})|'\d{2}|\d{4})",
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+(?:'\d{2}|\d{4})|'\d{2}|\d{4}))|"
+    r"(?:\b(?:0?[1-9]|1[0-2])/\d{4}\s*[–—\-to]+\s*(?:present|current|(?:0?[1-9]|1[0-2])/\d{4}))|"
+    r"(?:\b(?:0?[1-9]|1[0-2])/\d{4}\b)",
     re.IGNORECASE,
 )
 _DEGREE_LINE_RE = re.compile(
@@ -391,6 +399,118 @@ _LATEX_PREAMBLE_LINE_RE = re.compile(
 _KERNING_STOP_TAILS = {"in", "on", "to", "or", "is", "of", "at", "by", "as", "an"}
 
 
+def _reconstruct_word_per_line(lines: list[str]) -> list[str]:
+    """Rejoin word-per-line PDF extraction tokens back into natural lines cleanly."""
+    if len(lines) < 20:
+        return lines
+    single_word = sum(1 for ln in lines if len(ln.split()) <= 1)
+    if (single_word / len(lines)) <= 0.55:
+        return lines
+
+    merged: list[str] = []
+    buf: list[str] = []
+
+    def flush_buf() -> None:
+        if buf:
+            merged.append(" ".join(buf))
+            buf.clear()
+
+    heading_words = {
+        "EDUCATION",
+        "EXPERIENCE",
+        "PROJECTS",
+        "SKILLS",
+        "ACTIVITIES",
+        "ADDITIONAL",
+        "SUMMARY",
+        "CERTIFICATIONS",
+        "ACHIEVEMENTS",
+        "AWARDS",
+        "INTERNSHIPS",
+        "WORK",
+        "UNIVERSITY",
+        "TECHNICAL",
+    }
+    for idx, tok in enumerate(lines):
+        if tok in {"•", "●"}:
+            flush_buf()
+            buf.append("•")
+            continue
+        if tok.startswith(("• ", "● ")):
+            flush_buf()
+            buf.append(tok)
+            continue
+        # Flush finished bullet line if an ALL-CAPS section/project title begins next
+        if (
+            buf
+            and buf[0] == "•"
+            and len(buf) > 4
+            and tok.isupper()
+            and len(tok) >= 3
+            and idx + 1 < len(lines)
+            and (lines[idx + 1].isupper() or lines[idx + 1] == "-")
+        ):
+            flush_buf()
+        completes_alias = (
+            " ".join([*buf, tok]).lower() in _SECTION_ALIASES if buf else False
+        )
+        is_section_start = (
+            tok in heading_words
+            and not completes_alias
+            and (
+                not all(w.isupper() for w in buf)
+                or tok.lower() in _SECTION_ALIASES
+                or (
+                    idx + 1 < len(lines)
+                    and f"{tok} {lines[idx + 1]}".lower() in _SECTION_ALIASES
+                )
+            )
+        )
+        if buf and is_section_start:
+            flush_buf()
+            buf.append(tok)
+            if " ".join(buf).lower() in _SECTION_ALIASES:
+                flush_buf()
+            continue
+        # Flush before contact separator/email/CGPA when already holding heading/name
+        if (
+            buf
+            and buf[-1] not in {"•"}
+            and re.match(
+                r"^(?:\+91|cumulative|b\.?tech|m\.?tech|b\.?sc|bca|mca)\b",
+                tok,
+                re.IGNORECASE,
+            )
+        ):
+            flush_buf()
+        # Flush when transitioning from an ALL-CAPS header phrase into normal prose/role text
+        if (
+            buf
+            and len(buf) >= 1
+            and buf[0] != "•"
+            and not buf[-1].endswith(",")
+            and all(re.fullmatch(r"[A-Z0-9&,\-]{1,25}", w) for w in buf)
+            and re.match(r"^[A-Z][a-z]", tok)
+            and not re.fullmatch(r"\d{2}/\d{4}", tok)
+        ):
+            flush_buf()
+        buf.append(tok)
+        # Flush immediately when completing an email, date-range tail, or known heading
+        if (
+            "@" in tok
+            or (
+                re.fullmatch(r"(?:0?[1-9]|1[0-2])/\d{4}|\d{4}", tok)
+                and len(buf) >= 2
+                and buf[0] != "•"
+                and buf[-2] == "-"
+            )
+            or " ".join(buf).lower() in _SECTION_ALIASES
+        ):
+            flush_buf()
+    flush_buf()
+    return merged
+
+
 def _normalize_pdf_text(text: str) -> str:
     if not text:
         return ""
@@ -399,6 +519,14 @@ def _normalize_pdf_text(text: str) -> str:
         normalized.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
     )
     normalized = _PUA_BULLET_RE.sub("• ", normalized)
+
+    raw_non_empty = [ln.strip() for ln in normalized.split("\n") if ln.strip()]
+    if raw_non_empty and len(raw_non_empty) >= 20:
+        single_ratio = sum(1 for ln in raw_non_empty if len(ln.split()) <= 1) / len(
+            raw_non_empty
+        )
+        if single_ratio > 0.55:
+            normalized = "\n".join(_reconstruct_word_per_line(raw_non_empty))
 
     cleaned_lines: list[str] = []
     for raw_line in normalized.split("\n"):
@@ -733,7 +861,9 @@ def _parse_sections_impl(lines: list[str]) -> dict[str, list[str]]:
     current_key: str | None = None
     in_edu_sublist = False
     for idx, line in enumerate(lines):
-        cleaned_heading = re.sub(r"[:\-\s]+$", "", line).strip().lower()
+        cleaned_heading = (
+            re.sub(r"\s+", " ", re.sub(r"[:\-\s]+$", "", line)).strip().lower()
+        )
         # Keep nested Title-Case "Projects:" coursework notes inside education
         if (
             current_key == "education"
@@ -864,17 +994,27 @@ class LocalNLPResumeParser:
                 raw_parts_per_line.append(parts)
                 candidates.extend(parts)
 
-        # Combine consecutive single-word lines (e.g. "Harsh" + "Kesharwani")
+        # Combine consecutive single-word lines (2 to 4 words: e.g. "Harsh" + "Kesharwani" or "Suniksha" + "Ben" + "Patel")
         merged_singles: list[str] = []
-        for idx in range(len(raw_parts_per_line) - 1):
-            a = raw_parts_per_line[idx][0]
-            b = raw_parts_per_line[idx + 1][0]
-            if (
-                len(a.split()) == 1
-                and len(b.split()) == 1
-                and self._is_plausible_person_name(f"{a} {b}")
-            ):
-                merged_singles.append(f"{a} {b}")
+        run: list[str] = []
+        for part_group in raw_parts_per_line:
+            w = part_group[0]
+            if len(w.split()) == 1:
+                run.append(w)
+            else:
+                if len(run) >= 2:
+                    for span in (4, 3, 2):
+                        if len(run) >= span:
+                            cand = " ".join(run[:span])
+                            if self._is_plausible_person_name(cand):
+                                merged_singles.append(cand)
+                run = []
+        if len(run) >= 2:
+            for span in (4, 3, 2):
+                if len(run) >= span:
+                    cand = " ".join(run[:span])
+                    if self._is_plausible_person_name(cand):
+                        merged_singles.append(cand)
 
         # 1. Deterministic 2-4 word name
         for cand in [*candidates, *merged_singles]:
@@ -1463,17 +1603,26 @@ class LocalNLPResumeParser:
                 current["bullets"][-1] = f"{current['bullets'][-1]} {clean_line}"
                 continue
 
-            # Experience subtitle pair line (e.g. "Oasis Infobyte" -> "Python Intern", "Web Development" -> "Cognifyz Technologies")
+            # Experience / project role subtitle pair line (e.g. "CODESOFT, Virtual" -> "Data Science Intern", "RESTAURANT..." -> "Flask Developer")
             if (
-                kind == "experience"
-                and current is not None
+                current is not None
                 and not current["bullets"]
                 and not current.get("subtitle")
-                and not current.get("duration")
                 and not _DATE_RANGE_RE.search(clean_line)
                 and "|" not in clean_line
                 and "." not in clean_line
                 and 1 <= len(clean_line.split()) <= 5
+                and (
+                    kind == "experience"
+                    or (
+                        kind == "project"
+                        and re.search(
+                            r"\b(?:developer|engineer|architect|lead|intern|scientist|analyst)\b",
+                            clean_line,
+                            re.IGNORECASE,
+                        )
+                    )
+                )
             ):
                 current["subtitle"] = clean_line
                 continue
@@ -1675,7 +1824,7 @@ class LocalNLPResumeParser:
 
             # Strip inline CGPA / percentage / year / date range annotations cleanly
             clean_part = re.sub(
-                r"(?:cgpa|gpa)\s*[:\-]?\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)?",
+                r"(?:cumulative\s+)?(?:cgpa|gpa)\s*[:\-]?\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)?",
                 "",
                 line,
                 flags=re.IGNORECASE,
@@ -1686,14 +1835,14 @@ class LocalNLPResumeParser:
                 clean_part,
                 flags=re.IGNORECASE,
             )
-            clean_part = _DATE_RANGE_RE.sub("", clean_part)
-            clean_part = re.sub(r"\b\d+(?:\.\d+)?%", "", clean_part)
             clean_part = re.sub(
-                r"(?:graduated|expected|class of)\s*[:\-]?\s*(?:[A-Za-z]+\s+)?\d{4}",
+                r"\(?\s*(?:graduated|expected(?:\s+graduation)?|class of)\s*[:\-]?\s*(?:(?:[A-Za-z]+|\d{1,2}/)\s*)?\d{4}\s*\)?",
                 "",
                 clean_part,
                 flags=re.IGNORECASE,
             )
+            clean_part = _DATE_RANGE_RE.sub("", clean_part)
+            clean_part = re.sub(r"\b\d+(?:\.\d+)?%", "", clean_part)
             clean_part = re.sub(r"\(\s*\)", "", clean_part)
             clean_part = re.sub(r"\s{2,}", " ", clean_part).strip(" ,|-–—·")
             if not clean_part:
