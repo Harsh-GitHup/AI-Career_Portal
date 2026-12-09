@@ -89,8 +89,8 @@ Django REST API (/api/)
 - `career_app/models.py`: Profiles, academics, opportunities, matches, roles, courses, questions, and resume analyses.
 - `career_app/serializers.py`: API response serializers with query-optimized cover letter flags.
 - `career_app/middleware.py`: `APIRequestAnalysisMiddleware` for `X-Request-ID` tracing and request duration logging.
-- `career_app/ml_pipeline.py`: Gemini/LangChain orchestration, local fallback invocation, and relevance scoring.
-- `career_app/local_nlp.py`: Multi-format PDF normalization, skill extraction, role classification, structured entry parsing, and offline interview/cover-letter helpers.
+- `career_app/ml_pipeline.py`: Gemini/LangChain orchestration, `pdfplumber` layout fallback for word-per-line PDFs, local fallback invocation, and relevance scoring.
+- `career_app/local_nlp.py`: Multi-format & word-per-line PDF normalization, stacked name & `MM/YYYY` date extraction, skill extraction, role classification, structured entry parsing, and offline interview/cover-letter helpers.
 - `career_app/local_nlp_trainer.py`: `scikit-learn` TF-IDF + `LogisticRegression` trainer/loader backed by `db.sqlite3`.
 - `career_app/tasks.py`: Celery scraping, matching, and refresh tasks.
 - `career_app/adapters/`: External opportunity source adapters (`universal_scraper.py` with domain/spam filtering, etc.).
@@ -138,7 +138,13 @@ AI-Career_Portal/
 │   ├── models.py
 │   ├── serializers.py
 │   ├── tasks.py
-│   ├── tests.py
+│   ├── tests/
+│   │   ├── __init__.py
+│   │   ├── base.py
+│   │   ├── test_unit.py
+│   │   ├── test_security.py
+│   │   ├── test_integration.py
+│   │   └── test_e2e.py
 │   ├── urls.py
 │   └── views.py
 ├── core_project/
@@ -362,10 +368,14 @@ uv run python manage.py check
 uv run python manage.py check --deploy
 ```
 
-Run the test suite:
+Run the full test suite or target individual layers for fast feedback:
 
 ```bash
 uv run manage.py test
+uv run manage.py test career_app.tests.test_unit
+uv run manage.py test career_app.tests.test_security
+uv run manage.py test career_app.tests.test_integration
+uv run manage.py test career_app.tests.test_e2e
 ```
 
 Run Python syntax validation:
@@ -387,7 +397,12 @@ Apply Ruff formatting only when intentionally updating formatting:
 uvx ruff format career_app core_project manage.py
 ```
 
-The 40 tests in `career_app/tests.py` cover authentication (`register`, `login`, `logout`, `auth/me`, `social-login` error paths), `/api/health/`, `/api/career-paths/`, `/api/courses/` (`skill` & `gaps_only` filters), opportunity listing/filters/`deadline` ordering, active-only types/providers, recommendation grouping and bookmarks, profile & academic authorization, history ownership, chatbot/cover-letter/interview fallbacks, scraper off-domain/spam guards, mocked PDF upload validation & inline match scoring, DB-trained NLP classifier + multi-format resume parsing, and production deployment security checks (`DEBUG=False`).
+The 42 tests split across `career_app/tests/` cover:
+
+- `test_unit.py` (6): Celery fail-fast configuration, scraper domain/spam guards, DB-trained TF-IDF + `LogisticRegression` classifier, multi-format resume parsing, and word-per-line + `MM/YYYY` PDF extraction.
+- `test_security.py` (9): authentication boundaries (`profiles`, `auth/me`), user-scoped histories, Google OAuth configuration & token guards, unauthenticated `user_id` spoofing prevention, non-PDF/empty upload rejection, CORS/CSRF dev origins, and production deploy security checks (`DEBUG=False`).
+- `test_integration.py` (24): registration/login, opportunity search/filtering/`deadline` ordering/active-only types & providers, `/api/health/` tracing headers, `/api/career-paths/`, `/api/courses/` (`skill` & `gaps_only`), academic CRUD, recommendations & bookmarks, and chatbot/cover-letter/interview local fallbacks.
+- `test_e2e.py` (3): end-to-end resume upload persistence (profile, academics, inline match scoring) through downstream career path & recommendation endpoints.
 
 Waitress / Gunicorn deployment helper files (`Procfile`, `build.sh`, `render.yaml`) are included at the repository root. Note: when testing `manage.py check --deploy` locally while `.env` sets `DEBUG=True`, temporarily override `DEBUG=False` in the shell (e.g., `$env:DEBUG="False"; uv run manage.py check --deploy`).
 
