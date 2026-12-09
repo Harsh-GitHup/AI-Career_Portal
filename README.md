@@ -8,16 +8,17 @@ This document is the updated project guide for the active root application. The 
 
 ## ✨ What's New
 
-The current project includes the following advanced architecture and security updates:
+The current project includes the following architecture, NLP/ML, API, template UI, and security updates:
 
-- **Fully Decoupled API (React-Ready):** Completely uncoupled backend architecture. Features custom `CsrfExemptSessionAuthentication` and robust CORS mapping (`CORS_ALLOW_CREDENTIALS`), allowing seamless integration with standalone frontends (like React/Next.js).
-- **Production Security Hardening:** Strict dynamic toggling for HTTPS redirects (`SECURE_SSL_REDIRECT`), HTTP Strict Transport Security (`SECURE_HSTS_SECONDS`), and Secure/HttpOnly session cookies when deploying (`DEBUG=False`).
-- **Hybrid Local NLP Engine:** Advanced offline fallback combining strict Regex validation, SpaCy Named Entity Recognition (`en_core_web_sm`) for name extraction, and a Triple-Failsafe for role matching (Hardcoded Rules -> HuggingFace Zero-Shot -> `sentence_transformers` Cosine Similarity) without bloating memory with Sklearn dependencies.
-- **Persistent AI Interview Feedback:** Mock interview answers evaluated by Gemini (or local NLP) are now durably persisted across both the `StudentProfile` and the historical `ResumeAnalysis` records via JSONFields.
-- **Isolated Dashboard UI State:** Advanced frontend session management in Vanilla JS ensures the main dashboard only populates during an active session, keeping historical data strictly compartmentalized in the "Analysis History" tab.
-- **Hybrid Mock Interview Input:** Integrated a dual-mode response system. Candidates can utilize the browser's Web Speech API to dictate their answers, type them out manually via an always-visible textarea, or dictate and dynamically edit the transcript before submitting for AI evaluation.
-- **Dynamic Provider Scraping & UI Filtering:** Migrated to Bing search to bypass rate limits, built a Base64 decoder to extract direct tracking URLs, added new providers (Jobaaz, Unstop), and implemented a dynamic dropdown filter in the UI that cleanly truncates long provider names.
-- **Rate-Limiting & Asynchronous Offloading:** Heavy LLM extractions and web scraping are strictly delegated to Celery/Redis background workers to guarantee zero UI blocking and protect against API rate limits.
+- **Decoupled Session API & Auth Check:** Features `CsrfExemptSessionAuthentication`, `/api/auth/me/` for lightweight non-throwing session introspection, configurable CORS (`CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_ORIGIN_REGEXES`, `CORS_ALLOW_CREDENTIALS`), and `SameSite=None`/`Secure` production cookies behind HTTPS proxies (`SECURE_PROXY_SSL_HEADER`).
+- **Production Security & Deployment Config:** Defaults `DEBUG` safely to `False` when unset, enables `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` (`31536000`), `SECURE_HSTS_INCLUDE_SUBDOMAINS`, `SECURE_HSTS_PRELOAD`, and `HttpOnly`/`Secure` cookies in production (`DEBUG=False`), serves static assets via WhiteNoise `CompressedStaticFilesStorage`, configures `RENDER_EXTERNAL_HOSTNAME` & `SERVE_MEDIA`, and ships ready-to-use `Procfile`, `build.sh`, and `render.yaml`.
+- **DB-Trained Local NLP Classifier & Multi-Format Resume Parser:** `career_app/local_nlp_trainer.py` (`manage.py train_local_nlp`) trains a `scikit-learn` word + character TF-IDF and balanced `LogisticRegression` classifier (`career_app/ml_models/role_classifier.joblib`) directly from `db.sqlite3` (`CareerRole`, `RoleSkill`, `CourseRecommendation`, `Opportunity`), blended with SpaCy NER (`en_core_web_sm`), domain stack alignment, and `sentence_transformers` (`all-MiniLM-L6-v2`) tie-breaking in `career_app/local_nlp.py`. Handles LinkedIn Plus-Code addresses, two-column bottom-sidebar resumes, apostrophe date ranges, STAR-prefixed bullets, trailing CGPA annotations, and PDF kerning/LaTeX artifacts.
+- **Resilient Match Scoring & Upload Validation:** Validates uploaded `.pdf` files (extension, non-empty, `<= 10 MB`, readable text), preserves manually saved `AcademicRecord` rows when a PDF yields no parsed academics, and falls back to synchronous inline `ProfileMatch` scoring (`_sync_profile_matches_inline`) whenever Celery/Redis is unavailable.
+- **Career Paths, Curated Courses, & Health APIs:** Adds `GET /api/health/` (database readiness), `GET /api/career-paths/` (`?skills=` supported for unauthenticated previews), `GET /api/courses/` (`?skill=` and `?gaps_only=true`), `deadline` ordering on `GET /api/opportunities/`, and N+1 query elimination via precomputed `cover_letter_opp_ids` and `select_related`/`prefetch_related`.
+- **Scraper Domain Guards & Seed Course Links:** `UniversalScraperAdapter` (`_is_relevant_scraped_result`) blocks off-domain Bing bleed-through and non-ASCII SEO spam while unescaping HTML entities, and `seed_db` generates platform search links (`SWAYAM`/`NPTEL`, `Coursera`, `Udemy`, `edX`, `LinkedIn Learning`) for seeded courses missing a direct URL.
+- **Request Observability Middleware:** `APIRequestAnalysisMiddleware` attaches `X-Request-ID` headers and logs API method, path, status code, authenticated username, and duration in milliseconds.
+- **Updated `templates/` Integration (`templates/index.html` & `templates/static/js/app.js`):** Synchronizes sessions on startup via `/api/auth/me/`, renders structured `projects`, `experience`, and `academic_records` without `[object Object]` coercion, displays `/api/career-paths/` and `/api/courses/` recommendations inside AI Resume Builder, supports `Upcoming Deadline` sorting, passes `profile_id` to `/api/chatbot/`, and resolves relative `/media/...` PDF URLs against the Django backend origin.
+- **Hybrid Mock Interview & Persistent Feedback:** Supports Web Speech API voice dictation paired with manual transcript editing and saves Gemini or local evaluation feedback across `StudentProfile` and `ResumeAnalysis`.
 
 ## 🌟 Main Features
 
@@ -52,14 +53,14 @@ The current project includes the following advanced architecture and security up
 - Include profile context and top opportunity matches in Gemini prompts.
 - Use a lightweight local response engine for common resume, interview, learning, and job questions when the external model is unavailable.
 
-### 🎨 Frontend experience
+### 🎨 Frontend experience (`templates/`)
 
-- Static dashboard interface served from `templates/index.html`.
-- Dashboard, AI resume builder, mock interview, opportunity hub, saved matches, and analysis history views.
-- PDF.js resume preview rendered onto canvases rather than an iframe.
+- Static dashboard interface served from `templates/index.html` and wired via `templates/static/js/app.js`.
+- Dashboard, AI resume builder (presentation optimizations, structured projects/experience/academics, career path matches, and curated gap courses), mock interview, opportunity hub (`Upcoming Deadline`, type, provider, search, and pagination), saved matches, and analysis history modal.
+- Session synchronization via `GET /api/auth/me/` on load and `profile_id`-aware AI assistant requests (`POST /api/chatbot/`).
+- PDF.js resume preview rendered onto canvases, plus backend-origin resolution for archived `/media/` PDFs in Analysis History.
 - English/Hindi language controls using Google Translate integration.
 - Tailwind CDN utilities, Font Awesome icons, and project CSS in `templates/static/css/style.css`.
-- Browser JavaScript behavior in `templates/static/js/app.js`.
 
 ## 🏗️ Architecture
 
@@ -84,15 +85,19 @@ Django REST API (/api/)
 ### ⚙️ Backend modules
 
 - `career_app/urls.py`: API routes and DRF router registration.
-- `career_app/views.py`: API request handling and authentication boundaries.
+- `career_app/views.py`: API request handling, validation, authentication boundaries, and inline match fallback.
 - `career_app/models.py`: Profiles, academics, opportunities, matches, roles, courses, questions, and resume analyses.
-- `career_app/serializers.py`: API response serializers.
-- `career_app/ml_pipeline.py`: Gemini and resume-analysis orchestration.
-- `career_app/local_nlp.py`: Offline resume, cover-letter, interview, and assistant fallbacks.
+- `career_app/serializers.py`: API response serializers with query-optimized cover letter flags.
+- `career_app/middleware.py`: `APIRequestAnalysisMiddleware` for `X-Request-ID` tracing and request duration logging.
+- `career_app/ml_pipeline.py`: Gemini/LangChain orchestration, local fallback invocation, and relevance scoring.
+- `career_app/local_nlp.py`: Multi-format PDF normalization, skill extraction, role classification, structured entry parsing, and offline interview/cover-letter helpers.
+- `career_app/local_nlp_trainer.py`: `scikit-learn` TF-IDF + `LogisticRegression` trainer/loader backed by `db.sqlite3`.
 - `career_app/tasks.py`: Celery scraping, matching, and refresh tasks.
-- `career_app/adapters/`: External opportunity source adapters.
-- `career_app/management/commands/seed_db.py`: Seed roles and learning data.
-- `core_project/settings.py`: Django, CORS, database, REST, Celery, media, and logging configuration.
+- `career_app/adapters/`: External opportunity source adapters (`universal_scraper.py` with domain/spam filtering, etc.).
+- `career_app/management/commands/seed_db.py`: Seed roles, interview questions, and course recommendations with fallback URLs.
+- `career_app/management/commands/train_local_nlp.py`: Train and persist `career_app/ml_models/role_classifier.joblib` from `db.sqlite3`.
+- `core_project/settings.py`: Django, CORS/CSRF, security headers, REST, WhiteNoise, media, Celery, and logging configuration.
+- `core_project/urls.py`: API root (`/`), admin, `/api/`, and configurable `SERVE_MEDIA` routing.
 - `core_project/celery.py`: Celery application and scheduled refresh configuration.
 
 ### 🖥️ Active frontend modules
@@ -119,10 +124,16 @@ Django REST API (/api/)
 AI-Career_Portal/
 ├── career_app/
 │   ├── adapters/
-│   ├── management/commands/seed_db.py
+│   ├── management/commands/
+│   │   ├── seed_db.py
+│   │   └── train_local_nlp.py
 │   ├── migrations/
+│   ├── ml_models/
+│   │   └── role_classifier.joblib
 │   ├── authentication.py
 │   ├── local_nlp.py
+│   ├── local_nlp_trainer.py
+│   ├── middleware.py
 │   ├── ml_pipeline.py
 │   ├── models.py
 │   ├── serializers.py
@@ -142,6 +153,9 @@ AI-Career_Portal/
 │       ├── css/style.css
 │       └── js/app.js
 ├── media/resumes/
+├── build.sh
+├── Procfile
+├── render.yaml
 ├── db.sqlite3
 ├── manage.py
 ├── pyproject.toml
@@ -199,19 +213,24 @@ YOUTUBE_API_KEY=your-youtube-api-key
 
 Configuration notes:
 
-- `GOOGLE_API_KEY` is optional. Without it, resume analysis and supported assistant features use local fallbacks.
-- `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` default to Redis on `127.0.0.1:6379/0`.
-- SQLite is the default development database at `db.sqlite3`.
-- CORS allows the local frontend at `http://localhost:3000` and `http://127.0.0.1:3000`.
+- `DEBUG` defaults safely to `False` if omitted; `.env.example` sets `DEBUG=True` for local HTTP development.
+- `GOOGLE_API_KEY` is optional. Without it, resume analysis and supported assistant features use local NLP/ML fallbacks.
+- `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` default to Redis on `127.0.0.1:6379/0`. If Redis is unavailable during resume upload, match scoring runs synchronously via `_sync_profile_matches_inline`.
+- SQLite is the default development database at `db.sqlite3` (override with `DATABASE_URL` in production).
+- CORS and CSRF default to local development origins (`http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`) and support `CORS_ALLOWED_ORIGIN_REGEXES`, `RENDER_EXTERNAL_HOSTNAME`, `SESSION_COOKIE_SAMESITE`, and `CSRF_COOKIE_SAMESITE`.
+- `SERVE_MEDIA` defaults to `True` so uploaded resume previews remain accessible across `/media/`; `SECURE_SSL_REDIRECT` and `SECURE_HSTS_SECONDS` (`31536000` default) activate automatically when `DEBUG=False`.
 - The project timezone is `Asia/Kolkata`.
-- Set `DEBUG=False`, configure a real secret, restrict `ALLOWED_HOSTS`, and use HTTPS before production deployment.
+- Replace `DJANGO_SECRET_KEY`, restrict `ALLOWED_HOSTS`, and deploy behind HTTPS before going live.
 
-## 🗄️ Database Initialization
+## 🗄️ Database Initialization & Local NLP Training
 
 ```bash
 uv run manage.py migrate
 uv run manage.py seed_db
+uv run manage.py train_local_nlp
 ```
+
+`train_local_nlp` builds a stratified-validated TF-IDF + `LogisticRegression` artifact (`career_app/ml_models/role_classifier.joblib`) directly from seeded `CareerRole`, `RoleSkill`, `CourseRecommendation`, `InterviewQuestion`, and filtered `Opportunity` records in `db.sqlite3`.
 
 To seed from another compatible JSON file:
 
@@ -261,16 +280,17 @@ The API can still serve synchronous requests when Redis is unavailable, but back
 
 ## 🔗 API Reference
 
-All routes are prefixed with `/api/`.
+Root URL (`/` -> `api_root`) returns service metadata, and all feature endpoints are prefixed with `/api/` (including `GET /api/health/` for database connectivity health checks).
 
 ### 🔑 Authentication
 
-| Method | Route                | Purpose                                            |
-| ------ | -------------------- | -------------------------------------------------- |
-| `POST` | `/api/register/`     | Create an account and initial student profile      |
-| `POST` | `/api/login/`        | Start a session with username and password         |
-| `POST` | `/api/logout/`       | End the current session                            |
-| `POST` | `/api/social-login/` | Verify a Google OAuth ID token and start a session |
+| Method | Route                | Purpose                                                    |
+| ------ | -------------------- | ---------------------------------------------------------- |
+| `GET`  | `/api/auth/me/`      | Inspect current session state and profile without 401/403  |
+| `POST` | `/api/register/`     | Create an account (password >= 6 chars) and student profile|
+| `POST` | `/api/login/`        | Start a session with username and password                 |
+| `POST` | `/api/logout/`       | End the current session                                    |
+| `POST` | `/api/social-login/` | Verify a Google OAuth ID token and start a session         |
 
 ### 📑 Profile and resume
 
@@ -278,57 +298,60 @@ All routes are prefixed with `/api/`.
 | ----------------------- | ---------------------- | -------------------------------------------------------- |
 | `GET/POST/PATCH/DELETE` | `/api/profiles/`       | Manage the authenticated user's profile                  |
 | `GET/POST/PATCH/DELETE` | `/api/academics/`      | Manage academic records scoped to the authenticated user |
-| `POST`                  | `/api/upload-resume/`  | Analyze a PDF and update profile data                    |
+| `POST`                  | `/api/upload-resume/`  | Analyze a `.pdf` (<= 10 MB) and update profile data      |
 | `GET`                   | `/api/resume-history/` | List historical resume analyses                          |
 
-### 🎯 Opportunities and recommendations
+### 🎯 Opportunities, career paths, and courses
 
 | Method | Route                                 | Purpose                                                 |
 | ------ | ------------------------------------- | ------------------------------------------------------- |
-| `GET`  | `/api/opportunities/`                 | List active opportunities                               |
-| `GET`  | `/api/opportunities/types/`           | List distinct opportunity types                         |
-| `GET`  | `/api/opportunities/providers/`       | List distinct opportunity providers                     |
-| `GET`  | `/api/recommendations/`               | Get ranked matches grouped as opportunities and schemes |
-| `POST` | `/api/bookmark/<match_id>/`           | Toggle a profile match bookmark                         |
+| `GET`  | `/api/opportunities/`                 | List active opportunities (`is_active=True`)            |
+| `GET`  | `/api/opportunities/types/`           | List distinct active opportunity types                  |
+| `GET`  | `/api/opportunities/providers/`       | List normalized active opportunity providers            |
+| `GET`  | `/api/career-paths/`                  | Score career roles (`?skills=` optional for guests)     |
+| `GET`  | `/api/courses/`                       | List curated courses (`?skill=`, `?gaps_only=true`)     |
+| `GET`  | `/api/recommendations/`               | Get active ranked matches (preserves bookmarked items)  |
+| `POST` | `/api/bookmark/<opp_id>/`             | Toggle a match bookmark for an opportunity ID           |
 | `POST` | `/api/cover-letter/<opportunity_id>/` | Generate or return a saved cover letter                 |
-| `GET`  | `/api/cover-letter-history/`          | List saved cover letters for the authenticated user     |
+| `GET`  | `/api/cover-letter-history/`          | List active saved cover letters for the current user    |
 
 Opportunity list query parameters include:
 
 - `search`: search title, provider, description, and required skills.
 - `type`: filter by opportunity type, case-insensitively.
-- `provider`: filter by opportunity provider name.
+- `provider`: filter by opportunity provider name (`istartswith`).
 - `is_free`: filter with `true` or `false`.
-- `search` and DRF ordering parameters can be used with the configured list filters.
+- `ordering`: sort by `-created_at`, `title`, or `deadline` (soonest deadlines first, nulls last).
 
 ### 💬 Interview and assistant
 
 | Method | Route                      | Purpose                                                         |
 | ------ | -------------------------- | --------------------------------------------------------------- |
+| `GET`  | `/api/health/`             | Database health check (`200 ok` / `503 degraded`)               |
 | `POST` | `/api/interview-evaluate/` | Evaluate a question and answer using Gemini or a local fallback |
-| `POST` | `/api/chatbot/`            | Ask the authenticated contextual career assistant               |
+| `POST` | `/api/chatbot/`            | Ask the authenticated contextual assistant (`profile_id` opt.)  |
 
-Authenticated endpoints require the session created by login, registration, or social login. The frontend uses `credentials: 'include'` for cross-origin local development.
+Authenticated endpoints require the session created by login, registration, or social login. The `templates/` frontend uses `credentials: 'include'` for cross-origin local development.
 
 ## 📤 Resume Upload Response
 
-A successful resume upload returns the updated profile summary, including:
+A successful `POST /api/upload-resume/` returns the updated profile summary, including:
 
 - `profile_id`
 - `full_name`
 - `target_role`
 - `readiness_score`
-- `extracted_skills`
+- `extracted_skills` (and `current_skills`)
 - `skill_gaps`
 - `recommended_courses`
 - `resume_improvements`
 - `interview_questions`
 - `bio`
-- `projects`
-- `experience`
-- `academic_records`
+- `projects` (structured objects `{title, tech_stack, duration, description}` or strings)
+- `experience` (structured objects `{title, company, duration, description}` or strings)
+- `academic_records` (and `academics`)
 
-The upload flow also replaces the profile's current academic records, stores an authenticated history entry, and attempts to queue asynchronous scraping and matching.
+The upload flow updates existing academic records only when the uploaded PDF yields parsed education entries, stores an authenticated history entry, refreshes stale unbookmarked/un-lettered matches, and triggers Celery scraping (or synchronous inline match scoring when Redis is unavailable).
 
 ## 🧪 Testing and Quality Checks
 
@@ -364,7 +387,9 @@ Apply Ruff formatting only when intentionally updating formatting:
 uvx ruff format career_app core_project manage.py
 ```
 
-The existing tests cover authentication, opportunity listing and filters, recommendation grouping, profile authorization, bookmarks, history ownership, chatbot fallback behavior, cover-letter fallback behavior, interview evaluation fallback behavior, social-login errors, and mocked resume uploads.
+The 40 tests in `career_app/tests.py` cover authentication (`register`, `login`, `logout`, `auth/me`, `social-login` error paths), `/api/health/`, `/api/career-paths/`, `/api/courses/` (`skill` & `gaps_only` filters), opportunity listing/filters/`deadline` ordering, active-only types/providers, recommendation grouping and bookmarks, profile & academic authorization, history ownership, chatbot/cover-letter/interview fallbacks, scraper off-domain/spam guards, mocked PDF upload validation & inline match scoring, DB-trained NLP classifier + multi-format resume parsing, and production deployment security checks (`DEBUG=False`).
+
+Waitress / Gunicorn deployment helper files (`Procfile`, `build.sh`, `render.yaml`) are included at the repository root. Note: when testing `manage.py check --deploy` locally while `.env` sets `DEBUG=True`, temporarily override `DEBUG=False` in the shell (e.g., `$env:DEBUG="False"; uv run manage.py check --deploy`).
 
 ## 🛡️ Security and Operational Notes
 
