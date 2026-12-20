@@ -1,0 +1,113 @@
+name: Backend CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ruff
+        run: pip install --upgrade pip ruff
+
+      - name: Check formatting
+        run: ruff format --check career_app core_project manage.py
+
+      - name: Run Ruff lint
+        run: ruff check career_app core_project manage.py
+
+  test-and-build:
+    name: Test & Build Smoke Check
+    runs-on: ubuntu-latest
+    env:
+      DEBUG: "True"
+      DJANGO_SECRET_KEY: ci-test-secret-key-with-plenty-of-entropy-and-length-64chars!
+      ALLOWED_HOSTS: localhost,127.0.0.1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install system headers for mysqlclient
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends default-libmysqlclient-dev pkg-config
+
+      - name: Install dependencies from requirements.txt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile Python modules
+        run: python -m compileall -q career_app core_project manage.py
+
+      - name: Run Django system checks
+        run: python manage.py check
+
+      - name: Run Django deployment checks (DEBUG=False)
+        env:
+          DEBUG: "False"
+          DJANGO_SECRET_KEY: ci-prod-secret-key-with-plenty-of-entropy-and-length-64chars!
+          ALLOWED_HOSTS: localhost,127.0.0.1
+        run: python manage.py check --deploy
+
+      - name: Check for missing migrations
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Run modular test suite
+        run: |
+          python manage.py test career_app.tests.test_unit
+          python manage.py test career_app.tests.test_security
+          python manage.py test career_app.tests.test_integration
+          python manage.py test career_app.tests.test_e2e
+
+      - name: Build smoke check (collectstatic, migrate, seed_db)
+        env:
+          DEBUG: "False"
+          DJANGO_SECRET_KEY: ci-prod-secret-key-with-plenty-of-entropy-and-length-64chars!
+          ALLOWED_HOSTS: localhost,127.0.0.1
+          DATABASE_URL: sqlite:////tmp/ci_smoke.sqlite3
+        run: |
+          python manage.py collectstatic --noinput
+          python manage.py migrate --noinput
+          python manage.py seed_db
+          rm -f /tmp/ci_smoke.sqlite3
+
+  deploy:
+    name: Trigger Render Deploy (main only)
+    needs: [lint, test-and-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "RENDER_DEPLOY_HOOK_URL secret not configured; skipping deploy trigger."
+            exit 0
+          fi
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
