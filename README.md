@@ -4,8 +4,6 @@ CareerAI is a Django and Django REST Framework application for resume analysis, 
 
 This document is the updated project guide for the active root application. The active application consists of the Django backend in `career_app/` and `core_project/`, plus the vanilla HTML/CSS/JavaScript frontend in `templates/`.
 
-> `career-readiness-platform/` is archived/reference material and is not the frontend launched by the root Django project.
-
 ## ✨ What's New
 
 The current project includes the following architecture, NLP/ML, API, template UI, and security updates:
@@ -244,8 +242,6 @@ To seed from another compatible JSON file:
 uv run manage.py seed_db --file path/to/core_career_data.json
 ```
 
-The default seed file is `career-readiness-platform/Additional Scripts/core_career_data.json`. The archived directory is used as a data source by this command only; it is not the active frontend or backend.
-
 ## ▶️ Running Locally
 
 ### 🔌 Django API
@@ -290,13 +286,13 @@ Root URL (`/` -> `api_root`) returns service metadata, and all feature endpoints
 
 ### 🔑 Authentication
 
-| Method | Route                | Purpose                                                    |
-| ------ | -------------------- | ---------------------------------------------------------- |
-| `GET`  | `/api/auth/me/`      | Inspect current session state and profile without 401/403  |
-| `POST` | `/api/register/`     | Create an account (password >= 6 chars) and student profile|
-| `POST` | `/api/login/`        | Start a session with username and password                 |
-| `POST` | `/api/logout/`       | End the current session                                    |
-| `POST` | `/api/social-login/` | Verify a Google OAuth ID token and start a session         |
+| Method | Route                | Purpose                                                     |
+| ------ | -------------------- | ----------------------------------------------------------- |
+| `GET`  | `/api/auth/me/`      | Inspect current session state and profile without 401/403   |
+| `POST` | `/api/register/`     | Create an account (password >= 6 chars) and student profile |
+| `POST` | `/api/login/`        | Start a session with username and password                  |
+| `POST` | `/api/logout/`       | End the current session                                     |
+| `POST` | `/api/social-login/` | Verify a Google OAuth ID token and start a session          |
 
 ### 📑 Profile and resume
 
@@ -309,17 +305,17 @@ Root URL (`/` -> `api_root`) returns service metadata, and all feature endpoints
 
 ### 🎯 Opportunities, career paths, and courses
 
-| Method | Route                                 | Purpose                                                 |
-| ------ | ------------------------------------- | ------------------------------------------------------- |
-| `GET`  | `/api/opportunities/`                 | List active opportunities (`is_active=True`)            |
-| `GET`  | `/api/opportunities/types/`           | List distinct active opportunity types                  |
-| `GET`  | `/api/opportunities/providers/`       | List normalized active opportunity providers            |
-| `GET`  | `/api/career-paths/`                  | Score career roles (`?skills=` optional for guests)     |
-| `GET`  | `/api/courses/`                       | List curated courses (`?skill=`, `?gaps_only=true`)     |
-| `GET`  | `/api/recommendations/`               | Get active ranked matches (preserves bookmarked items)  |
-| `POST` | `/api/bookmark/<opp_id>/`             | Toggle a match bookmark for an opportunity ID           |
-| `POST` | `/api/cover-letter/<opportunity_id>/` | Generate or return a saved cover letter                 |
-| `GET`  | `/api/cover-letter-history/`          | List active saved cover letters for the current user    |
+| Method | Route                                 | Purpose                                                |
+| ------ | ------------------------------------- | ------------------------------------------------------ |
+| `GET`  | `/api/opportunities/`                 | List active opportunities (`is_active=True`)           |
+| `GET`  | `/api/opportunities/types/`           | List distinct active opportunity types                 |
+| `GET`  | `/api/opportunities/providers/`       | List normalized active opportunity providers           |
+| `GET`  | `/api/career-paths/`                  | Score career roles (`?skills=` optional for guests)    |
+| `GET`  | `/api/courses/`                       | List curated courses (`?skill=`, `?gaps_only=true`)    |
+| `GET`  | `/api/recommendations/`               | Get active ranked matches (preserves bookmarked items) |
+| `POST` | `/api/bookmark/<opp_id>/`             | Toggle a match bookmark for an opportunity ID          |
+| `POST` | `/api/cover-letter/<opportunity_id>/` | Generate or return a saved cover letter                |
+| `GET`  | `/api/cover-letter-history/`          | List active saved cover letters for the current user   |
 
 Opportunity list query parameters include:
 
@@ -419,10 +415,6 @@ Waitress / Gunicorn deployment helper files (`Procfile`, `build.sh`, `render.yam
 - **Production Server:** The application is pre-configured with `whitenoise` for robust static file serving and WSGI request handling.
   - **Linux/Mac/WSL:** Run it in production with `uv run gunicorn core_project.wsgi:application --bind 0.0.0.0:8000`.
   - **Windows:** Gunicorn does not support Windows natively. You can use `waitress` instead: `uv add waitress` then `uv run waitress-serve --listen=127.0.0.1:8000 core_project.wsgi:application`.
-
-## 📦 Archived Material
-
-The `career-readiness-platform/` directory contains a separate Vite prototype, archived backend copies, scripts, documentation, and seed data. It is retained for reference and is outside the active root application unless a task explicitly names it.
 
 ## 🤝 Contributing
 
