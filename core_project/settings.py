@@ -2,6 +2,7 @@ import os
 import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -18,10 +19,22 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 _IS_TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "default-insecure-key")
+_INSECURE_DEFAULT_SECRET = "default-insecure-key"
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", _INSECURE_DEFAULT_SECRET)
 DEBUG = _env_bool("DEBUG", default=False)
+if (
+    not DEBUG
+    and not _IS_TESTING
+    and (not SECRET_KEY or SECRET_KEY == _INSECURE_DEFAULT_SECRET)
+):
+    raise ImproperlyConfigured(
+        "DJANGO_SECRET_KEY must be set to a strong random value when DEBUG=False."
+    )
+_default_hosts = "*" if DEBUG else "127.0.0.1,localhost"
 ALLOWED_HOSTS = [
-    host.strip() for host in os.getenv("ALLOWED_HOSTS", "*").split(",") if host.strip()
+    host.strip()
+    for host in os.getenv("ALLOWED_HOSTS", _default_hosts).split(",")
+    if host.strip()
 ]
 _RENDER_HOSTNAME = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
 if (
@@ -137,9 +150,14 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+_USE_UPLOADTHING = bool(os.getenv("UPLOADTHING_TOKEN", "").strip())
 STORAGES = {
     "default": {
-        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "BACKEND": (
+            "career_app.storage.UploadThingStorage"
+            if _USE_UPLOADTHING
+            else "django.core.files.storage.FileSystemStorage"
+        ),
     },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
@@ -150,9 +168,14 @@ MEDIA_ROOT = BASE_DIR / "media"
 SERVE_MEDIA = _env_bool("SERVE_MEDIA", default=True)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Celery & Broker Settings
-CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://127.0.0.1:6379/0")
-CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", "redis://127.0.0.1:6379/0")
+# Celery & Broker Settings (supports Upstash REDIS_URL fallback with TLS rediss://)
+_REDIS_URL = os.getenv("REDIS_URL", "").strip()
+CELERY_BROKER_URL = (
+    os.getenv("CELERY_BROKER_URL") or _REDIS_URL or "redis://127.0.0.1:6379/0"
+)
+CELERY_RESULT_BACKEND = (
+    os.getenv("CELERY_RESULT_BACKEND") or _REDIS_URL or "redis://127.0.0.1:6379/0"
+)
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
@@ -173,7 +196,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "career_app.authentication.CsrfExemptSessionAuthentication",
+        "rest_framework.authentication.SessionAuthentication",
     ),
 }
 

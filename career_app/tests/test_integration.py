@@ -30,7 +30,11 @@ class IntegrationTests(BaseCareerAppTestCase):
     def test_register_api(self):
         response = self.client.post(
             "/api/register/",
-            {"username": "newuser", "password": "newpassword", "email": "new@test.com"},
+            {
+                "username": "newuser",
+                "password": "Str0ng!CareerPass2026",
+                "email": "new@test.com",
+            },
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)

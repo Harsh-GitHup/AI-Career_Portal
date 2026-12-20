@@ -1,10 +1,15 @@
+import base64
+import json
 import os
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.checks import Tags, run_checks
+from django.core.exceptions import ImproperlyConfigured
+from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from rest_framework import status
+from rest_framework.test import APIClient
 
 import core_project.settings as core_settings
 from career_app.models import (
@@ -13,6 +18,7 @@ from career_app.models import (
     ResumeAnalysis,
     StudentProfile,
 )
+from career_app.storage import UploadThingStorage, parse_uploadthing_token
 from career_app.tests.base import BaseCareerAppTestCase
 from core_project.settings import _env_bool
 
@@ -214,3 +220,77 @@ class SecurityTests(BaseCareerAppTestCase):
         ):
             issues = run_checks(tags=[Tags.security], include_deployment_checks=True)
             self.assertEqual(issues, [])
+
+    def test_csrf_endpoint_and_enforced_session_auth(self):
+        csrf_client = APIClient(enforce_csrf_checks=True)
+        csrf_res = csrf_client.get("/api/auth/csrf/")
+        self.assertEqual(csrf_res.status_code, status.HTTP_200_OK)
+        token = csrf_res.data["csrfToken"]
+        self.assertTrue(token)
+        self.assertIn("csrftoken", csrf_res.cookies)
+
+        csrf_client.force_login(self.user)
+        blocked = csrf_client.post("/api/chatbot/", {"message": "Hi"}, format="json")
+        self.assertEqual(blocked.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Fetch fresh token after session rotation on force_login
+        fresh_token = csrf_client.get("/api/auth/csrf/").data["csrfToken"]
+        allowed = csrf_client.post(
+            "/api/chatbot/",
+            {"message": "Hello"},
+            format="json",
+            HTTP_X_CSRFTOKEN=fresh_token,
+        )
+        self.assertEqual(allowed.status_code, status.HTTP_200_OK)
+
+    def test_register_rejects_weak_passwords_via_django_validators(self):
+        res = self.client.post(
+            "/api/register/",
+            {"username": "weakuser", "password": "123456", "email": "w@test.com"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("error", res.data)
+        self.assertIn("errors", res.data)
+
+    @override_settings(DEBUG=False)
+    @patch(
+        "career_app.views.analyze_resume", side_effect=RuntimeError("db secret boom")
+    )
+    def test_upload_resume_hides_exception_details_when_debug_false(
+        self, _mock_analyze
+    ):
+        pdf = SimpleUploadedFile(
+            "resume.pdf", b"%PDF-1.4 content", content_type="application/pdf"
+        )
+        res = self.client.post(
+            "/api/upload-resume/", {"resume": pdf}, format="multipart"
+        )
+        self.assertEqual(res.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertNotIn("details", res.data)
+        self.assertEqual(res.data["error"], "Failed to process the uploaded resume.")
+
+    @patch("career_app.storage.requests.put")
+    @patch("career_app.storage.requests.post")
+    def test_uploadthing_storage_token_parse_and_save(self, mock_post, mock_put):
+        with self.assertRaises(ImproperlyConfigured):
+            parse_uploadthing_token("not-base64-json")
+
+        raw_token = base64.b64encode(
+            json.dumps({"apiKey": "sk_live_test", "appId": "app123"}).encode("utf-8")
+        ).decode("utf-8")
+        prepare_resp = MagicMock()
+        prepare_resp.json.return_value = {
+            "url": "https://upload.example.com/presigned",
+            "key": "ut_key_1.pdf",
+            "ufsUrl": "https://app123.ufs.sh/f/ut_key_1.pdf",
+        }
+        prepare_resp.raise_for_status.return_value = None
+        mock_post.return_value = prepare_resp
+        mock_put.return_value.raise_for_status.return_value = None
+
+        storage = UploadThingStorage(token=raw_token)
+        saved_key = storage.save("resumes/cv.pdf", ContentFile(b"%PDF-1.4"))
+        self.assertEqual(saved_key, "ut_key_1.pdf")
+        self.assertEqual(storage.url(saved_key), "https://app123.ufs.sh/f/ut_key_1.pdf")
+        mock_put.assert_called_once()

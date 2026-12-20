@@ -12,6 +12,34 @@ const GOOGLE_CLIENT_ID = window.CAREERAI_CONFIG?.googleClientId
 let currentUserId = localStorage.getItem('user_id');
 let currentProfileId = null;
 let currentPage = 1;
+let cachedCsrfToken = null;
+
+async function ensureCsrfToken(forceRefresh = false) {
+    if (cachedCsrfToken && !forceRefresh) return cachedCsrfToken;
+    const res = await fetch(`${API_BASE_URL}/auth/csrf/`, {
+        credentials: 'include'
+    });
+    if (!res.ok) {
+        throw new Error('Failed to fetch CSRF token');
+    }
+    const data = await res.json();
+    cachedCsrfToken = data.csrfToken || '';
+    return cachedCsrfToken;
+}
+
+async function csrfFetch(url, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = new Headers(options.headers || {});
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+        const token = await ensureCsrfToken();
+        if (token) headers.set('X-CSRFToken', token);
+    }
+    return fetch(url, {
+        ...options,
+        headers,
+        credentials: 'include'
+    });
+}
 
 function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, (character) => ({
@@ -552,16 +580,16 @@ async function handleGoogleCredential(response) {
     }
 
     try {
-        const res = await fetch(`${API_BASE_URL}/social-login/`, {
+        const res = await csrfFetch(`${API_BASE_URL}/social-login/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
             body: JSON.stringify({ token: response.credential })
         });
         const data = await res.json();
         if (!res.ok) {
             throw new Error(data.error || 'Google Login failed');
         }
+        cachedCsrfToken = null;
 
         currentUserId = data.user_id;
         localStorage.setItem('user_id', data.user_id);
@@ -592,14 +620,14 @@ async function standardLogin() {
     }
 
     try {
-        const res = await fetch(`${API_BASE_URL}/login/`, {
+        const res = await csrfFetch(`${API_BASE_URL}/login/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
             body: JSON.stringify({ username, password })
         });
         const data = await res.json();
         if (res.ok) {
+            cachedCsrfToken = null;
             currentUserId = data.user_id;
             localStorage.setItem('user_id', data.user_id);
             localStorage.setItem('username', data.username);
@@ -656,14 +684,14 @@ async function standardRegister() {
     }
 
     try {
-        const res = await fetch(`${API_BASE_URL}/register/`, {
+        const res = await csrfFetch(`${API_BASE_URL}/register/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
             body: JSON.stringify({ username, email, password })
         });
         const data = await res.json();
         if (res.ok) {
+            cachedCsrfToken = null;
             currentUserId = data.user_id;
             localStorage.setItem('user_id', data.user_id);
             localStorage.setItem('username', data.username);
@@ -688,11 +716,11 @@ async function standardRegister() {
 
 async function logout() {
     try {
-        const res = await fetch(`${API_BASE_URL}/logout/`, {
-            method: 'POST',
-            credentials: 'include'
+        const res = await csrfFetch(`${API_BASE_URL}/logout/`, {
+            method: 'POST'
         });
         if (res.ok) {
+            cachedCsrfToken = null;
             currentUserId = null;
             localStorage.removeItem('user_id');
             localStorage.removeItem('username');
@@ -740,10 +768,9 @@ async function sendChat() {
     history.scrollTop = history.scrollHeight;
 
     try {
-        const res = await fetch(`${API_BASE_URL}/chatbot/`, {
+        const res = await csrfFetch(`${API_BASE_URL}/chatbot/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
             body: JSON.stringify({ message: msg, profile_id: currentProfileId })
         });
         const data = await res.json();
@@ -777,9 +804,8 @@ async function uploadResume() {
     reader.readAsArrayBuffer(input.files[0]);
 
     try {
-        const response = await fetch(`${API_BASE_URL}/upload-resume/`, {
+        const response = await csrfFetch(`${API_BASE_URL}/upload-resume/`, {
             method: 'POST',
-            credentials: 'include',
             body: formData
         });
         const data = await response.json();
@@ -1283,9 +1309,8 @@ async function toggleBookmark(oppId, btnElement) {
     }
 
     try {
-        const res = await fetch(`${API_BASE_URL}/bookmark/${oppId}/`, {
-            method: 'POST',
-            credentials: 'include'
+        const res = await csrfFetch(`${API_BASE_URL}/bookmark/${oppId}/`, {
+            method: 'POST'
         });
         if (!res.ok) throw new Error('Failed to toggle bookmark');
 
@@ -1323,9 +1348,8 @@ async function generateCoverLetter(oppId) {
     content.innerHTML = `<div class="flex flex-col items-center justify-center h-full text-indigo-500"><i class="fa-solid fa-spinner fa-spin text-3xl mb-3"></i><p>CareerAI is writing your personalized cover letter...</p></div>`;
 
     try {
-        const res = await fetch(`${API_BASE_URL}/cover-letter/${oppId}/`, {
-            method: 'POST',
-            credentials: 'include'
+        const res = await csrfFetch(`${API_BASE_URL}/cover-letter/${oppId}/`, {
+            method: 'POST'
         });
         const data = await res.json();
 
@@ -1543,10 +1567,9 @@ async function submitInterviewAnswer(idx, question, analysisId = null) {
         const payload = { question, answer };
         if (analysisId) payload.analysis_id = analysisId;
 
-        const res = await fetch(`${API_BASE_URL}/interview-evaluate/`, {
+        const res = await csrfFetch(`${API_BASE_URL}/interview-evaluate/`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
             body: JSON.stringify(payload)
         });
         const data = await res.json();

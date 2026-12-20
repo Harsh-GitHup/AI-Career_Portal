@@ -1,15 +1,17 @@
 import logging
 import os
-import traceback
 
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django.db.models import F, Q
+from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
-from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.csrf import ensure_csrf_cookie
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from rest_framework import filters, generics, status, viewsets
@@ -106,7 +108,6 @@ class AcademicRecordViewSet(viewsets.ModelViewSet):
         serializer.save(student=profile)
 
 
-@method_decorator(csrf_exempt, name="dispatch")
 class UploadResumeAPIView(APIView):
     """Parses resume PDF, stores profile in DB, and queues match scoring."""
 
@@ -253,8 +254,8 @@ class UploadResumeAPIView(APIView):
                 status=status.HTTP_200_OK,
             )
 
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()
+        except Exception as e:
+            logger.exception("Resume upload processing failed")
             error_msg = str(e)
             status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
 
@@ -281,8 +282,13 @@ class UploadResumeAPIView(APIView):
             ):
                 status_code = status.HTTP_400_BAD_REQUEST
                 error_msg = "Failed to parse the uploaded PDF. Please ensure it is a valid, readable text PDF."
+            elif not settings.DEBUG and status_code >= 500:
+                error_msg = "Failed to process the uploaded resume."
 
-            return Response({"error": error_msg, "details": str(e)}, status=status_code)
+            payload = {"error": error_msg}
+            if settings.DEBUG:
+                payload["details"] = str(e)
+            return Response(payload, status=status_code)
 
 
 class ResumeAnalysisHistoryAPIView(generics.ListAPIView):
@@ -442,7 +448,6 @@ class RecommendedMatchesAPIView(APIView):
         )
 
 
-@method_decorator(csrf_exempt, name="dispatch")
 class SocialLoginAPIView(APIView):
     def post(self, request, *args, **kwargs):
         if not settings.GOOGLE_CLIENT_ID:
@@ -488,7 +493,6 @@ class SocialLoginAPIView(APIView):
             )
 
 
-@method_decorator(csrf_exempt, name="dispatch")
 class ChatbotAPIView(APIView):
     permission_classes = (IsAuthenticated,)
 
@@ -587,7 +591,6 @@ class ChatbotAPIView(APIView):
         return Response({"response": ai_text})
 
 
-@method_decorator(csrf_exempt, name="dispatch")
 class LoginAPIView(APIView):
     def post(self, request, *args, **kwargs):
         username = str(request.data.get("username") or "").strip()
@@ -616,7 +619,6 @@ class LoginAPIView(APIView):
             )
 
 
-@method_decorator(csrf_exempt, name="dispatch")
 class RegisterAPIView(APIView):
     def post(self, request, *args, **kwargs):
         username = str(request.data.get("username") or "").strip()
@@ -628,15 +630,18 @@ class RegisterAPIView(APIView):
                 {"error": "Username and password are required"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if len(password) < 6:
-            return Response(
-                {"error": "Password must be at least 6 characters long."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         if User.objects.filter(username=username).exists():
             return Response(
                 {"error": "Username already exists"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            validate_password(password, user=User(username=username, email=email))
+        except ValidationError as exc:
+            return Response(
+                {"error": " ".join(exc.messages), "errors": list(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         user = User.objects.create_user(
@@ -661,6 +666,16 @@ class LogoutAPIView(APIView):
         return Response(
             {"message": "Successfully logged out"}, status=status.HTTP_200_OK
         )
+
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
+class CSRFTokenAPIView(APIView):
+    """Issue a CSRF cookie and return the token for cross-origin X-CSRFToken headers."""
+
+    permission_classes = (AllowAny,)
+
+    def get(self, request, *args, **kwargs):
+        return Response({"csrfToken": get_token(request)}, status=status.HTTP_200_OK)
 
 
 class HealthCheckAPIView(APIView):
