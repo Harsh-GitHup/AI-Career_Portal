@@ -3,7 +3,7 @@ import os
 import urllib.parse
 
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from career_app.models import (
     CareerRole,
@@ -23,8 +23,8 @@ class Command(BaseCommand):
             help="Path to the JSON file containing core career data",
             default=os.path.join(
                 settings.BASE_DIR,
-                "career-readiness-platform",
-                "Additional Scripts",
+                "career_app",
+                "data",
                 "core_career_data.json",
             ),
         )
@@ -33,10 +33,7 @@ class Command(BaseCommand):
         json_file_path = kwargs["file"]
 
         if not os.path.exists(json_file_path):
-            self.stdout.write(
-                self.style.ERROR(f"Data file not found: {json_file_path}")
-            )
-            return
+            raise CommandError(f"Data file not found: {json_file_path}")
 
         with open(json_file_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -56,7 +53,7 @@ class Command(BaseCommand):
             for i, course in enumerate(recommended_courses):
                 # If there are courses, assign them to the first few skills
                 # (or just the first skill if it's general)
-                target_skill = (
+                target_skill = course.get("skill_name") or (
                     mandatory_skills[i % len(mandatory_skills)]
                     if mandatory_skills
                     else "General"

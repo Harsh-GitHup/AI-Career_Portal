@@ -1,0 +1,160 @@
+[
+  {
+    "target_role": "Full Stack Web Developer",
+    "mandatory_skills": [
+      "Python",
+      "Django",
+      "Angular",
+      "MySQL",
+      "Git",
+      "REST APIs"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Python",
+        "course_name": "Software Engineering and Web Development",
+        "provider": "NPTEL / Swayam",
+        "url": "https://swayam.gov.in/explorer?searchText=Software+Engineering+and+Web+Development"
+      },
+      {
+        "skill_name": "Django",
+        "course_name": "Meta Front-End Developer Professional Certificate",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=Meta+Front-End+Developer+Professional+Certificate"
+      },
+      {
+        "skill_name": "Python",
+        "course_name": "Data Science for Engineers",
+        "provider": "NPTEL",
+        "url": "https://swayam.gov.in/explorer?searchText=Data+Science+for+Engineers"
+      }
+    ],
+    "interview_questions": [
+      "Explain the difference between SQL and NoSQL databases.",
+      "How do you manage state in modern frontend frameworks?",
+      "What are RESTful APIs and how do you design them?",
+      "Describe your experience with version control using Git.",
+      "How do you ensure web application security?"
+    ]
+  },
+  {
+    "target_role": "Data Scientist / ML Engineer",
+    "mandatory_skills": [
+      "Python",
+      "Pandas",
+      "Scikit-learn",
+      "TensorFlow",
+      "SQL",
+      "Statistics"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Pandas",
+        "course_name": "Machine Learning A-Z",
+        "provider": "Udemy",
+        "url": "https://www.udemy.com/courses/search/?q=Machine+Learning+A-Z"
+      }
+    ],
+    "interview_questions": [
+      "Explain the bias-variance tradeoff.",
+      "How do you handle missing or imbalanced data?",
+      "What is the difference between supervised and unsupervised learning?",
+      "Describe a time you used machine learning to solve a real problem.",
+      "How do you evaluate a model's performance?"
+    ]
+  },
+  {
+    "target_role": "Human Resources (HR) Executive",
+    "mandatory_skills": [
+      "Talent Acquisition",
+      "Employee Relations",
+      "Payroll Management",
+      "Communication",
+      "Labour Laws"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Talent Acquisition",
+        "course_name": "Human Resource Management",
+        "provider": "Swayam",
+        "url": "https://swayam.gov.in/explorer?searchText=Human+Resource+Management"
+      },
+      {
+        "skill_name": "Employee Relations",
+        "course_name": "Strategic HR Leadership",
+        "provider": "LinkedIn Learning",
+        "url": "https://www.linkedin.com/learning/search?keywords=Strategic+HR+Leadership"
+      }
+    ],
+    "interview_questions": [
+      "How do you handle conflict between employees?",
+      "Describe your process for full-cycle recruiting.",
+      "What metrics do you use to measure employee engagement?",
+      "How do you ensure compliance with labor laws?",
+      "Tell me about a time you had to implement a new HR policy."
+    ]
+  },
+  {
+    "target_role": "Mechanical Design Engineer",
+    "mandatory_skills": [
+      "AutoCAD",
+      "SolidWorks",
+      "Thermodynamics",
+      "Manufacturing Processes",
+      "Project Management"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "AutoCAD",
+        "course_name": "Engineering Mechanics and Design",
+        "provider": "NPTEL",
+        "url": "https://swayam.gov.in/explorer?searchText=Engineering+Mechanics+and+Design"
+      },
+      {
+        "skill_name": "SolidWorks",
+        "course_name": "Six Sigma Yellow Belt",
+        "provider": "edX",
+        "url": "https://www.edx.org/search?q=Six+Sigma+Yellow+Belt"
+      }
+    ],
+    "interview_questions": [
+      "Explain the design lifecycle of a mechanical component.",
+      "How do you perform stress analysis on a part?",
+      "Describe a time you had to optimize a design for manufacturing.",
+      "What is your experience with CAD software like SolidWorks or AutoCAD?",
+      "How do you ensure quality control in production?"
+    ]
+  },
+  {
+    "target_role": "UI/UX Designer",
+    "mandatory_skills": [
+      "Figma",
+      "Adobe XD",
+      "User Research",
+      "Wireframing",
+      "Prototyping",
+      "HTML/CSS Basics"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Figma",
+        "course_name": "Google UX Design Professional Certificate",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=Google+UX+Design+Professional+Certificate"
+      },
+      {
+        "skill_name": "Adobe XD",
+        "course_name": "Complete Web & Mobile Designer",
+        "provider": "Udemy",
+        "url": "https://www.udemy.com/courses/search/?q=Complete+Web+%26+Mobile+Designer"
+      }
+    ],
+    "interview_questions": [
+      "Walk me through your design process from ideation to prototype.",
+      "How do you conduct user research and incorporate feedback?",
+      "Explain the difference between UI and UX.",
+      "Describe a challenging design problem you solved.",
+      "How do you hand off designs to developers?"
+    ]
+  }
+]
