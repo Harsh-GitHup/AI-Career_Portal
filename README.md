@@ -8,8 +8,10 @@ This document is the updated project guide for the active root application. The 
 
 The current project includes the following architecture, NLP/ML, API, template UI, and security updates:
 
-- **Decoupled Session API & Auth Check:** Features `CsrfExemptSessionAuthentication`, `/api/auth/me/` for lightweight non-throwing session introspection, configurable CORS (`CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_ORIGIN_REGEXES`, `CORS_ALLOW_CREDENTIALS`), and `SameSite=None`/`Secure` production cookies behind HTTPS proxies (`SECURE_PROXY_SSL_HEADER`).
-- **Production Security & Deployment Config:** Defaults `DEBUG` safely to `False` when unset, enables `SECURE_SSL_REDIRECT`, `SECURE_HSTS_SECONDS` (`31536000`), `SECURE_HSTS_INCLUDE_SUBDOMAINS`, `SECURE_HSTS_PRELOAD`, and `HttpOnly`/`Secure` cookies in production (`DEBUG=False`), serves static assets via WhiteNoise `CompressedStaticFilesStorage`, configures `RENDER_EXTERNAL_HOSTNAME` & `SERVE_MEDIA`, and ships ready-to-use `Procfile`, `build.sh`, and `render.yaml`.
+- **Enforced CSRF Session API & Auth Endpoints:** Uses standard DRF `SessionAuthentication` (removed `CsrfExemptSessionAuthentication`), adds `GET /api/auth/csrf/` (`@ensure_csrf_cookie`) for cross-origin `X-CSRFToken` headers (even with `CSRF_COOKIE_HTTPONLY = True`), `GET /api/auth/me/` for lightweight non-throwing session introspection, configurable CORS (`CORS_ALLOWED_ORIGINS`, `CORS_ALLOWED_ORIGIN_REGEXES`, `CORS_ALLOW_CREDENTIALS`), and `SameSite=None`/`Secure` production cookies behind HTTPS proxies (`SECURE_PROXY_SSL_HEADER`).
+- **Production Security, CI/CD & Deployment Config:** Defaults `DEBUG` safely to `False`, fails fast if `DJANGO_SECRET_KEY` is missing or left at `"default-insecure-key"` when `DEBUG=False`, defaults `ALLOWED_HOSTS` strictly (`127.0.0.1,localhost` + auto-appended `RENDER_EXTERNAL_HOSTNAME`), validates passwords on `/api/register/` via `AUTH_PASSWORD_VALIDATORS`, hides internal 500 exception details in `UploadResumeAPIView` when `DEBUG=False`, serves static assets via WhiteNoise, ships `.gitattributes` + LF-enforced `build.sh` + `Procfile` + `render.yaml` (Supabase/Upstash/UploadThing, `autoDeploy: false`), and includes `.github/workflows/ci.yml` (lint, deploy checks, tests, smoke build, and Render Deploy Hook trigger on `main`).
+- **Persistent Resume Storage (`UploadThingStorage`):** Optional `career_app/storage.py` backend activates automatically when `UPLOADTHING_TOKEN` (v7 base64 JSON) is set, storing uploaded resume PDFs on UploadThing (`https://<appId>.ufs.sh/f/<fileKey>`) and falling back cleanly to `FileSystemStorage` in local dev/CI.
+- **Tracked Sanitized Seed Data:** `career_app/data/core_career_data.json` (`5` roles, `28` skills, `10` courses, `25` interview questions — zero user data) is tracked in git so fresh CI/Render deploys seed reliably (`seed_db` raises `CommandError` if missing).
 - **DB-Trained Local NLP Classifier & Multi-Format Resume Parser:** `career_app/local_nlp_trainer.py` (`manage.py train_local_nlp`) trains a `scikit-learn` word + character TF-IDF and balanced `LogisticRegression` classifier (`career_app/ml_models/role_classifier.joblib`) directly from `db.sqlite3` (`CareerRole`, `RoleSkill`, `CourseRecommendation`, `Opportunity`), blended with SpaCy NER (`en_core_web_sm`), domain stack alignment, and `sentence_transformers` (`all-MiniLM-L6-v2`) tie-breaking in `career_app/local_nlp.py`. Handles LinkedIn Plus-Code addresses, two-column bottom-sidebar resumes, apostrophe date ranges, STAR-prefixed bullets, trailing CGPA annotations, and PDF kerning/LaTeX artifacts.
 - **Resilient Match Scoring & Upload Validation:** Validates uploaded `.pdf` files (extension, non-empty, `<= 10 MB`, readable text), preserves manually saved `AcademicRecord` rows when a PDF yields no parsed academics, and falls back to synchronous inline `ProfileMatch` scoring (`_sync_profile_matches_inline`) whenever Celery/Redis is unavailable.
 - **Career Paths, Curated Courses, & Health APIs:** Adds `GET /api/health/` (database readiness), `GET /api/career-paths/` (`?skills=` supported for unauthenticated previews), `GET /api/courses/` (`?skill=` and `?gaps_only=true`), `deadline` ordering on `GET /api/opportunities/`, and N+1 query elimination via precomputed `cover_letter_opp_ids` and `select_related`/`prefetch_related`.
@@ -88,6 +90,8 @@ Django REST API (/api/)
 - `career_app/serializers.py`: API response serializers with query-optimized cover letter flags.
 - `career_app/middleware.py`: `APIRequestAnalysisMiddleware` for `X-Request-ID` tracing and request duration logging.
 - `career_app/ml_pipeline.py`: Gemini/LangChain orchestration, `pdfplumber` layout fallback for word-per-line PDFs, local fallback invocation, and relevance scoring.
+- `career_app/storage.py`: Optional `UploadThingStorage` backend for persistent resume PDF storage when `UPLOADTHING_TOKEN` is set.
+- `career_app/data/core_career_data.json`: Sanitized catalog seed dataset (`5` roles, `28` skills, `10` courses, `25` interview questions).
 - `career_app/local_nlp.py`: Multi-format & word-per-line PDF normalization, stacked name & `MM/YYYY` date extraction, skill extraction, role classification, structured entry parsing, and offline interview/cover-letter helpers.
 - `career_app/local_nlp_trainer.py`: `scikit-learn` TF-IDF + `LogisticRegression` trainer/loader backed by `db.sqlite3`.
 - `career_app/tasks.py`: Celery scraping, matching, and refresh tasks.
@@ -120,21 +124,25 @@ Django REST API (/api/)
 
 ```text
 AI-Career_Portal/
+├── .github/workflows/
+│   └── ci.yml
 ├── career_app/
 │   ├── adapters/
+│   ├── data/
+│   │   └── core_career_data.json
 │   ├── management/commands/
 │   │   ├── seed_db.py
 │   │   └── train_local_nlp.py
 │   ├── migrations/
 │   ├── ml_models/
 │   │   └── role_classifier.joblib
-│   ├── authentication.py
 │   ├── local_nlp.py
 │   ├── local_nlp_trainer.py
 │   ├── middleware.py
 │   ├── ml_pipeline.py
 │   ├── models.py
 │   ├── serializers.py
+│   ├── storage.py
 │   ├── tasks.py
 │   ├── tests/
 │   │   ├── __init__.py
@@ -157,6 +165,7 @@ AI-Career_Portal/
 │       ├── css/style.css
 │       └── js/app.js
 ├── media/resumes/
+├── .gitattributes
 ├── build.sh
 ├── Procfile
 ├── render.yaml
@@ -206,6 +215,9 @@ ALLOWED_HOSTS=127.0.0.1,localhost
 GOOGLE_API_KEY=your-gemini-api-key
 GEMINI_MODEL=gemini-3.8-flash
 
+# Optional UploadThing v7 Token (base64 JSON) for persistent resume PDF storage
+# UPLOADTHING_TOKEN=
+
 REDIS_URL=redis://127.0.0.1:6379/0
 CELERY_BROKER_URL=redis://127.0.0.1:6379/0
 CELERY_RESULT_BACKEND=redis://127.0.0.1:6379/0
@@ -219,8 +231,9 @@ Configuration notes:
 
 - `DEBUG` defaults safely to `False` if omitted; `.env.example` sets `DEBUG=True` for local HTTP development.
 - `GOOGLE_API_KEY` is optional. Without it, resume analysis and supported assistant features use local NLP/ML fallbacks.
-- `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` default to Redis on `127.0.0.1:6379/0`. If Redis is unavailable during resume upload, match scoring runs synchronously via `_sync_profile_matches_inline`.
-- SQLite is the default development database at `db.sqlite3` (override with `DATABASE_URL` in production).
+- `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` default to `REDIS_URL` (supporting Upstash `rediss://` TLS URLs) or `redis://127.0.0.1:6379/0`. If Redis is unavailable during resume upload, match scoring runs synchronously via `_sync_profile_matches_inline`.
+- `UPLOADTHING_TOKEN` is optional. When set, `STORAGES["default"]` switches to `career_app.storage.UploadThingStorage`; otherwise uploads use local `FileSystemStorage`.
+- SQLite is the default development database at `db.sqlite3` (override with `DATABASE_URL` in production, e.g., Supabase Free Postgres with `?sslmode=require`).
 - CORS and CSRF default to local development origins (`http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`, `http://127.0.0.1:5173`) and support `CORS_ALLOWED_ORIGIN_REGEXES`, `RENDER_EXTERNAL_HOSTNAME`, `SESSION_COOKIE_SAMESITE`, and `CSRF_COOKIE_SAMESITE`.
 - `SERVE_MEDIA` defaults to `True` so uploaded resume previews remain accessible across `/media/`; `SECURE_SSL_REDIRECT` and `SECURE_HSTS_SECONDS` (`31536000` default) activate automatically when `DEBUG=False`.
 - The project timezone is `Asia/Kolkata`.
@@ -288,8 +301,9 @@ Root URL (`/` -> `api_root`) returns service metadata, and all feature endpoints
 
 | Method | Route                | Purpose                                                     |
 | ------ | -------------------- | ----------------------------------------------------------- |
-| `GET`  | `/api/auth/me/`      | Inspect current session state and profile without 401/403   |
-| `POST` | `/api/register/`     | Create an account (password >= 6 chars) and student profile |
+| `GET`  | `/api/auth/csrf/`    | Issue CSRF cookie and return `csrfToken` for `X-CSRFToken` headers   |
+| `GET`  | `/api/auth/me/`      | Inspect current session state and profile without 401/403            |
+| `POST` | `/api/register/`     | Create an account (validated via `AUTH_PASSWORD_VALIDATORS`)         |
 | `POST` | `/api/login/`        | Start a session with username and password                  |
 | `POST` | `/api/logout/`       | End the current session                                     |
 | `POST` | `/api/social-login/` | Verify a Google OAuth ID token and start a session          |
@@ -393,10 +407,10 @@ Apply Ruff formatting only when intentionally updating formatting:
 uvx ruff format career_app core_project manage.py
 ```
 
-The 42 tests split across `career_app/tests/` cover:
+The 46 tests split across `career_app/tests/` cover:
 
 - `test_unit.py` (6): Celery fail-fast configuration, scraper domain/spam guards, DB-trained TF-IDF + `LogisticRegression` classifier, multi-format resume parsing, and word-per-line + `MM/YYYY` PDF extraction.
-- `test_security.py` (9): authentication boundaries (`profiles`, `auth/me`), user-scoped histories, Google OAuth configuration & token guards, unauthenticated `user_id` spoofing prevention, non-PDF/empty upload rejection, CORS/CSRF dev origins, and production deploy security checks (`DEBUG=False`).
+- `test_security.py` (13): authentication boundaries (`profiles`, `auth/me`), enforced DRF CSRF + `/api/auth/csrf/`, `AUTH_PASSWORD_VALIDATORS` enforcement on `/api/register/`, sanitized 500 error responses on `/api/upload-resume/` when `DEBUG=False`, `UploadThingStorage` token parsing & presigned upload, user-scoped histories, Google OAuth configuration & token guards, unauthenticated `user_id` spoofing prevention, non-PDF/empty upload rejection, CORS/CSRF dev origins, and production deploy security checks (`DEBUG=False`).
 - `test_integration.py` (24): registration/login, opportunity search/filtering/`deadline` ordering/active-only types & providers, `/api/health/` tracing headers, `/api/career-paths/`, `/api/courses/` (`skill` & `gaps_only`), academic CRUD, recommendations & bookmarks, and chatbot/cover-letter/interview local fallbacks.
 - `test_e2e.py` (3): end-to-end resume upload persistence (profile, academics, inline match scoring) through downstream career path & recommendation endpoints.
 
