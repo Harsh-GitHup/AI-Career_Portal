@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,7 @@ _DOMAIN_STACK_PROTOTYPES: dict[str, list[str]] = {
     ],
 }
 
+_MODEL_LOCK = threading.Lock()
 _MODEL_CACHE: dict[str, Any] | None = None
 _MODEL_LOAD_ATTEMPTED = False
 
@@ -137,8 +139,9 @@ _MODEL_LOAD_ATTEMPTED = False
 def clear_role_classifier_cache() -> None:
     """Clear the cached in-process role classifier so freshly trained artifacts reload."""
     global _MODEL_CACHE, _MODEL_LOAD_ATTEMPTED
-    _MODEL_CACHE = None
-    _MODEL_LOAD_ATTEMPTED = False
+    with _MODEL_LOCK:
+        _MODEL_CACHE = None
+        _MODEL_LOAD_ATTEMPTED = False
 
 
 def build_training_dataset() -> tuple[
@@ -351,33 +354,34 @@ def train_and_save_role_classifier(
 def get_role_classifier() -> dict[str, Any] | None:
     """Load the persisted role classifier artifact, or build an in-memory fallback."""
     global _MODEL_CACHE, _MODEL_LOAD_ATTEMPTED
-    if _MODEL_LOAD_ATTEMPTED:
-        return _MODEL_CACHE
-    _MODEL_LOAD_ATTEMPTED = True
+    with _MODEL_LOCK:
+        if _MODEL_LOAD_ATTEMPTED:
+            return _MODEL_CACHE
+        _MODEL_LOAD_ATTEMPTED = True
 
-    if MODEL_ARTIFACT_PATH.exists():
+        if MODEL_ARTIFACT_PATH.exists():
+            try:
+                loaded = joblib.load(MODEL_ARTIFACT_PATH)
+                if isinstance(loaded, dict) and "pipeline" in loaded:
+                    _MODEL_CACHE = loaded
+                    return _MODEL_CACHE
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to load %s: %s", MODEL_ARTIFACT_PATH, exc)
+
         try:
-            loaded = joblib.load(MODEL_ARTIFACT_PATH)
-            if isinstance(loaded, dict) and "pipeline" in loaded:
-                _MODEL_CACHE = loaded
+            texts, labels, weights, _ = build_training_dataset()
+            if len(set(labels)) >= 2:
+                pipeline = _build_sklearn_pipeline()
+                pipeline.fit(texts, labels, clf__sample_weight=weights)
+                _MODEL_CACHE = {
+                    "pipeline": pipeline,
+                    "classes": [str(c) for c in pipeline.classes_],
+                    "metadata": {"total_samples": len(texts), "in_memory": True},
+                }
                 return _MODEL_CACHE
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to load %s: %s", MODEL_ARTIFACT_PATH, exc)
-
-    try:
-        texts, labels, weights, _ = build_training_dataset()
-        if len(set(labels)) >= 2:
-            pipeline = _build_sklearn_pipeline()
-            pipeline.fit(texts, labels, clf__sample_weight=weights)
-            _MODEL_CACHE = {
-                "pipeline": pipeline,
-                "classes": [str(c) for c in pipeline.classes_],
-                "metadata": {"total_samples": len(texts), "in_memory": True},
-            }
-            return _MODEL_CACHE
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("In-memory role classifier initialization skipped: %s", exc)
-    return None
+            logger.warning("In-memory role classifier initialization skipped: %s", exc)
+        return None
 
 
 def predict_role_probabilities(

@@ -118,7 +118,10 @@ def _extract_raw_pdf_text(file_path: str) -> str:
 
 
 def analyze_resume(uploaded_file_bytes: bytes) -> ResumeAnalysis:
-    """Safely extracts text from uploaded PDF bytes and prompts Gemini for structured analysis. Fallbacks to local NLP model."""
+    """Extract text from uploaded PDF bytes and run Gemini or local NLP analysis.
+
+    Lets ``pypdf.errors.PdfReadError`` propagate cleanly and never logs raw resume text.
+    """
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp_file:
@@ -174,7 +177,8 @@ def analyze_resume(uploaded_file_bytes: bytes) -> ResumeAnalysis:
         return structured_llm.invoke(prompt)
     except Exception as e:  # noqa: BLE001
         logger.warning(
-            "External resume analysis unavailable; using local fallback: %s", e
+            "External resume analysis unavailable (%s); using local fallback.",
+            type(e).__name__,
         )
         return _analyze_resume_locally(resume_text)
 
@@ -183,7 +187,7 @@ def calculate_opportunity_relevance(
     candidate_skills: list[str], target_role: str, opportunity
 ) -> tuple[float, list[str], str]:
     """Calculates relevance score based on skill overlap and target role keyword matching."""
-    opp_skills = list(opportunity.required_skills.values_list("skill_name", flat=True))
+    opp_skills = [s.skill_name for s in opportunity.required_skills.all()]
     if not opp_skills:
         # If no skills assigned, assign neutral baseline
         return 50.0, [], "General career alignment."
