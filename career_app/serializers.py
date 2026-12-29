@@ -109,9 +109,30 @@ class StudentProfileSerializer(serializers.ModelSerializer):
 
 
 class ResumeAnalysisSerializer(serializers.ModelSerializer):
+    resume_file_url = serializers.SerializerMethodField()
+
+    def get_resume_file_url(self, obj):
+        if not obj.resume_file:
+            return None
+        return f"/api/resume-history/{obj.id}/file/"
+
     class Meta:
         model = ResumeAnalysis
-        fields = "__all__"
+        fields = (
+            "id",
+            "candidate_name",
+            "resume_file_url",
+            "target_role",
+            "current_skills",
+            "skill_gaps",
+            "resume_improvements",
+            "interview_questions",
+            "interview_feedbacks",
+            "projects",
+            "experience",
+            "readiness_score",
+            "created_at",
+        )
 
 
 class CourseRecommendationSerializer(serializers.ModelSerializer):

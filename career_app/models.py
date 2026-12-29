@@ -161,7 +161,10 @@ class ResumeAnalysis(models.Model):
     user = models.ForeignKey(
         User, on_delete=models.CASCADE, related_name="resume_analyses"
     )
-    resume_file = models.FileField(upload_to="resumes/", null=True, blank=True)
+    candidate_name = models.CharField(max_length=255, blank=True, default="")
+    resume_file = models.FileField(
+        upload_to="resumes/", null=True, blank=True, max_length=500
+    )
     target_role = models.CharField(max_length=255, blank=True)
     current_skills = models.JSONField(default=list)
     skill_gaps = models.JSONField(default=list)

@@ -16,7 +16,8 @@ from django.core.files.storage import Storage
 logger = logging.getLogger(__name__)
 
 UPLOADTHING_PREPARE_URL = "https://api.uploadthing.com/v7/prepareUpload"
-UPLOADTHING_UPLOAD_URL = "https://api.uploadthing.com/v6/uploadFiles"
+UPLOADTHING_ACCESS_URL = "https://api.uploadthing.com/v6/requestFileAccess"
+UPLOADTHING_DELETE_URL = "https://api.uploadthing.com/v6/deleteFiles"
 
 
 def parse_uploadthing_token(token: str) -> dict[str, str]:
@@ -78,7 +79,7 @@ class UploadThingStorage(Storage):
                 "fileName": file_name,
                 "fileSize": len(file_bytes),
                 "fileType": content_type,
-                "acl": "public-read",
+                "acl": "private",
             },
             timeout=self.timeout,
         )
@@ -113,6 +114,25 @@ class UploadThingStorage(Storage):
         logger.info("Uploaded file to UploadThing: key=%s url=%s", file_key, ufs_url)
         return str(file_key)
 
+    def get_signed_url(self, name: str, expires_in: int = 300) -> str:
+        """Request a short-lived signed download URL for a private UploadThing file key."""
+        if not name:
+            raise ValueError("File key is required to request a signed URL.")
+        resp = requests.post(
+            UPLOADTHING_ACCESS_URL,
+            headers={**self._headers(), "Content-Type": "application/json"},
+            json={"fileKey": name, "expiresIn": expires_in},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        signed_url = payload.get("url") or payload.get("signedUrl")
+        if not signed_url:
+            raise RuntimeError(
+                f"UploadThing requestFileAccess returned no signed URL for {name}."
+            )
+        return str(signed_url)
+
     def url(self, name: str) -> str:
         if not name:
             return ""
@@ -122,17 +142,21 @@ class UploadThingStorage(Storage):
         return f"https://{self.app_id}.ufs.sh/f/{name.lstrip('/')}"
 
     def exists(self, name: str) -> bool:
+        # UploadThing assigns unique server keys per upload, so collisions cannot overwrite files.
         return False
 
-    def delete(self, name: str) -> None:
+    def delete(self, name: str, raise_on_error: bool = False) -> None:
         if not name:
             return
         try:
-            requests.post(
-                UPLOADTHING_UPLOAD_URL.replace("uploadFiles", "deleteFiles"),
+            resp = requests.post(
+                UPLOADTHING_DELETE_URL,
                 headers={**self._headers(), "Content-Type": "application/json"},
-                json={"fileKeys": [name]},
+                json={"fileKeys": [name], "keyType": "fileKey"},
                 timeout=self.timeout,
             )
-        except Exception as exc:  # noqa: BLE001
+            resp.raise_for_status()
+        except Exception as exc:
             logger.warning("Failed to delete UploadThing file %s: %s", name, exc)
+            if raise_on_error:
+                raise
