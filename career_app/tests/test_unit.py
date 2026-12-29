@@ -1,18 +1,48 @@
+import asyncio
+import base64
+import io
+import json
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+import httpx
 from django.conf import settings
-from django.test import TestCase
+from django.contrib.auth.models import User
+from django.core.cache.backends.redis import RedisCache
+from django.core.management import CommandError, call_command
+from django.test import TestCase, override_settings
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from career_app.adapters.universal_scraper import _is_relevant_scraped_result
+import career_app.local_nlp.models as nlp_models
+import core_project.cache as resilient_cache_module
+from career_app.adapters.universal_scraper import (
+    UniversalScraperAdapter,
+    _is_relevant_scraped_result,
+    _truncate_title,
+)
 from career_app.local_nlp import LocalNLPResumeParser
 from career_app.local_nlp_trainer import (
     clear_role_classifier_cache,
     train_and_save_role_classifier,
 )
-from career_app.ml_pipeline import _analyze_resume_locally, _is_word_per_line_text
-from career_app.models import CareerRole, RoleSkill
+from career_app.matching import sync_profile_matches
+from career_app.ml_pipeline import (
+    _analyze_resume_locally,
+    _is_word_per_line_text,
+    calculate_opportunity_relevance,
+)
+from career_app.models import (
+    CareerRole,
+    CourseRecommendation,
+    InterviewQuestion,
+    Opportunity,
+    OpportunitySkill,
+    ProfileMatch,
+    RoleSkill,
+    StudentProfile,
+)
+from career_app.tasks import nightly_refresh_all_profiles
 
 
 class UnitTests(TestCase):
@@ -59,8 +89,8 @@ Corporate Institute of Science and Technology, Bhopal, Madhya Pradesh Graduated:
 Certifications: Full Stack Python Development Certification
 """
         with (
-            patch("career_app.local_nlp.get_sentence_model", return_value=None),
-            patch("career_app.local_nlp.get_zero_shot", return_value=None),
+            patch("career_app.local_nlp.models.get_sentence_model", return_value=None),
+            patch("career_app.local_nlp.models.get_zero_shot", return_value=None),
         ):
             parser = LocalNLPResumeParser(resume_text)
             skills = parser.extract_skills()
@@ -102,7 +132,7 @@ Certifications: Full Stack Python Development Certification
             "Summary: Experienced Python and Django developer.\n"
             "Experience: Senior Developer at Tech Corp.\n"
         )
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             parser = LocalNLPResumeParser(text)
             self.assertEqual(parser.extract_name(), "Alex Smith")
             self.assertIn("Python", parser.extract_skills())
@@ -200,7 +230,7 @@ Certifications: Full Stack Python Development Certification
             "Email aarav@example.com\n"
             "Phone +91-9999999999\n"
         )
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             p1 = LocalNLPResumeParser(two_col)
             self.assertEqual(p1.extract_name(), "Aarav Sharma")
             self.assertEqual(
@@ -224,7 +254,7 @@ Certifications: Full Stack Python Development Certification
             "Government Higher Secondary School, MP\n"
             "12th, Science (2019 - 2020)\n"
         )
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             p2 = LocalNLPResumeParser(linkedin_txt)
             self.assertEqual(p2.extract_name(), "Riya Verma")
             acad2 = p2.extract_academic_records()
@@ -243,7 +273,7 @@ Certifications: Full Stack Python Development Certification
             "EDUCATION\nMCA — Swami Vivekanand University 2021 – 2023 | 71% | CGP A: 8.1\n"
             "PERSONAL DETAILS\nDate of Birth: 20 May 1997\nLanguages: English, Hindi\n"
         )
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             p3 = LocalNLPResumeParser(dotnet_txt)
             self.assertEqual(p3.extract_name(), "Manoj Kumar")
             s3 = p3.extract_skills()
@@ -269,7 +299,7 @@ Certifications: Full Stack Python Development Certification
             "SKILLS\nPython, NumPy, Pandas, Scikit-learn, Matplotlib, Seaborn, SQL, Microsoft Excel, Tableau\n"
             "EDUCATION\nB.Tech in Computer Science | 8.4 CGPA\nABC Institute of Technology | May 2024\n"
         )
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             p4 = LocalNLPResumeParser(analyst_txt)
             self.assertEqual(p4.extract_name(), "Neha Gupta")
             roles4 = p4.determine_roles(p4.extract_skills())
@@ -283,7 +313,7 @@ Certifications: Full Stack Python Development Certification
             "Kabir Jain\nCustomer Support Associate\n"
             "KEY SKILLS\nCustomer Support, Query Resolution, Communication, CRM Tools, Project Management, Microsoft Excel\n"
         )
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             p5 = LocalNLPResumeParser(nontech_txt)
             roles5 = p5.determine_roles(p5.extract_skills())
             self.assertNotEqual(roles5[0], "Mechanical Design Engineer")
@@ -313,7 +343,7 @@ Certifications: Full Stack Python Development Certification
             "Data Visualization Web App – Live Link\n"
             "Action: Built interactive analytics dashboard with Flask.\n"
         )
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             p6 = LocalNLPResumeParser(apostrophe_txt)
             self.assertEqual(len(p6.extract_experience()), 2)
             self.assertEqual(
@@ -344,7 +374,7 @@ Certifications: Full Stack Python Development Certification
             "TECHNICAL\nSKILLS\n●\nPython,\nFlask,\nSQL,\nPHP,\nGit,\nExcel\n"
         )
         self.assertTrue(_is_word_per_line_text(word_per_line))
-        with patch("career_app.local_nlp.get_sentence_model", return_value=None):
+        with patch("career_app.local_nlp.models.get_sentence_model", return_value=None):
             parser = LocalNLPResumeParser(word_per_line)
             self.assertEqual(parser.extract_name(), "Suniksha Ben Patel")
             skills = parser.extract_skills()
@@ -367,3 +397,380 @@ Certifications: Full Stack Python Development Certification
             exps = parser.extract_experience()
             self.assertEqual(len(exps), 1)
             self.assertEqual(exps[0]["title"], "CODESOFT, Virtual")
+
+    @override_settings(ENABLE_HEAVY_LOCAL_NLP=False)
+    def test_heavy_local_nlp_loaders_return_none_without_importing_when_disabled(self):
+        real_import = __import__
+        blocked = {"spacy", "transformers", "sentence_transformers"}
+
+        def guarded_import(name, *args, **kwargs):
+            root = name.split(".", 1)[0]
+            if root in blocked:
+                raise AssertionError(f"Unexpected heavy NLP import: {name}")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            patch.object(nlp_models, "_nlp", None),
+            patch.object(nlp_models, "_sentence_model", None),
+            patch.object(nlp_models, "_zero_shot", None),
+            patch("builtins.__import__", side_effect=guarded_import),
+        ):
+            self.assertIsNone(nlp_models.get_spacy())
+            self.assertIsNone(nlp_models.get_sentence_model())
+            self.assertIsNone(nlp_models.get_zero_shot())
+
+    def test_sync_profile_matches_bulk_upserts_and_preserves_user_fields(self):
+        user = User.objects.create_user(username="matcher", password="strongpassword!")
+        profile = StudentProfile.objects.create(
+            user=user,
+            target_role="Backend Engineer",
+            current_skills=["Python", "Django"],
+        )
+
+        matched_opp = Opportunity.objects.create(
+            dedupe_hash="sync_matched",
+            title="Backend Engineer",
+            provider="Acme",
+            opportunity_type="Job",
+            url="https://example.com/matched",
+        )
+        OpportunitySkill.objects.create(opportunity=matched_opp, skill_name="Python")
+        OpportunitySkill.objects.create(opportunity=matched_opp, skill_name="Django")
+
+        ProfileMatch.objects.create(
+            profile=profile,
+            opportunity=matched_opp,
+            relevance_score=10.0,
+            matching_skills=[],
+            reasoning="Old reasoning",
+            is_bookmarked=True,
+            cover_letter="Saved cover letter",
+        )
+
+        scheme_opp = Opportunity.objects.create(
+            dedupe_hash="sync_scheme",
+            title="State Youth Grant",
+            provider="Gov",
+            opportunity_type="Scheme",
+            url="https://example.com/scheme",
+        )
+        OpportunitySkill.objects.create(opportunity=scheme_opp, skill_name="Welding")
+
+        low_opp = Opportunity.objects.create(
+            dedupe_hash="sync_low",
+            title="Unrelated Role",
+            provider="Other",
+            opportunity_type="Job",
+            url="https://example.com/low",
+        )
+        OpportunitySkill.objects.create(opportunity=low_opp, skill_name="COBOL")
+
+        inactive_opp = Opportunity.objects.create(
+            dedupe_hash="sync_inactive",
+            title="Inactive Backend Role",
+            provider="Old",
+            opportunity_type="Job",
+            is_active=False,
+            url="https://example.com/inactive",
+        )
+        OpportunitySkill.objects.create(opportunity=inactive_opp, skill_name="Python")
+
+        persisted = sync_profile_matches(profile)
+        self.assertEqual(persisted, 2)
+
+        updated_match = ProfileMatch.objects.get(
+            profile=profile, opportunity=matched_opp
+        )
+        self.assertEqual(updated_match.relevance_score, 100.0)
+        self.assertCountEqual(updated_match.matching_skills, ["Python", "Django"])
+        self.assertIn("Matched 2 of 2", updated_match.reasoning)
+        self.assertTrue(updated_match.is_bookmarked)
+        self.assertEqual(updated_match.cover_letter, "Saved cover letter")
+
+        self.assertTrue(
+            ProfileMatch.objects.filter(
+                profile=profile, opportunity=scheme_opp
+            ).exists()
+        )
+        self.assertFalse(
+            ProfileMatch.objects.filter(profile=profile, opportunity=low_opp).exists()
+        )
+        self.assertFalse(
+            ProfileMatch.objects.filter(
+                profile=profile, opportunity=inactive_opp
+            ).exists()
+        )
+
+    @patch("career_app.tasks.run_universal_scraper.delay")
+    def test_nightly_refresh_deduplicates_roles_and_skips_guests(self, mock_delay):
+        u1 = User.objects.create_user(username="u1", password="strongpassword!")
+        u2 = User.objects.create_user(username="u2", password="strongpassword!")
+        u3 = User.objects.create_user(username="u3", password="strongpassword!")
+
+        p1 = StudentProfile.objects.create(user=u1, target_role="Data Scientist")
+        StudentProfile.objects.create(user=u2, target_role="  data scientist  ")
+        p3 = StudentProfile.objects.create(user=u3, target_role="Backend Engineer")
+        StudentProfile.objects.create(user=None, target_role="ML Engineer")
+        u4 = User.objects.create_user(username="u4", password="strongpassword!")
+        StudentProfile.objects.create(user=u4, target_role="   ")
+
+        nightly_refresh_all_profiles()
+
+        self.assertEqual(mock_delay.call_count, 2)
+        mock_delay.assert_any_call(p1.id, sync_role_peers=True)
+        mock_delay.assert_any_call(p3.id, sync_role_peers=True)
+
+    def test_universal_scraper_normalization_guards_and_warnings(self):
+        adapter = UniversalScraperAdapter()
+
+        # URL hash normalization
+        self.assertEqual(
+            adapter._compute_hash("  HTTPS://Example.COM/jobs/python/?ref=1#top  "),
+            adapter._compute_hash("https://example.com/jobs/python?ref=1#top"),
+        )
+        self.assertNotEqual(
+            adapter._compute_hash("https://example.com/jobs/python?ref=1"),
+            adapter._compute_hash("https://example.com/jobs/python?ref=2"),
+        )
+
+        # Word-boundary truncation
+        long_title = (
+            "Senior Distributed Systems Software Engineer Building Reliable "
+            "Cloud Native Backend Services Worldwide"
+        )
+        truncated = _truncate_title(long_title, limit=40)
+        self.assertLessEqual(len(truncated), 40)
+        self.assertFalse(truncated.endswith("Engi"))
+        self.assertTrue(
+            long_title.startswith(truncated),
+            f"Expected word-boundary prefix, got {truncated!r}",
+        )
+
+        # Internshala href handling (missing, relative, absolute) and non-200 warning
+        internshala_html = """
+        <div class="individual_internship">
+          <h2 class="job-internship-name">No Link Role</h2>
+          <p class="company-name">Alpha Co</p>
+        </div>
+        <div class="individual_internship">
+          <h2 class="job-internship-name"><a href="/internship/detail/py">Rel Link Role</a></h2>
+          <p class="company-name">Beta Co</p>
+        </div>
+        <div class="individual_internship">
+          <h2 class="job-internship-name"><a href="https://internshala.com/abs/py">Abs Link Role</a></h2>
+          <p class="company-name">Gamma Co</p>
+        </div>
+        """
+        mock_client = AsyncMock()
+        mock_client.get.return_value = httpx.Response(200, text=internshala_html)
+        items = asyncio.run(
+            adapter.scrape_internshala("python dev", client=mock_client)
+        )
+        self.assertEqual(len(items), 3)
+        self.assertEqual(
+            items[0]["url"],
+            "https://internshala.com/internships/keywords-python-dev/",
+        )
+        self.assertEqual(
+            items[1]["url"], "https://internshala.com/internship/detail/py"
+        )
+        self.assertEqual(items[2]["url"], "https://internshala.com/abs/py")
+
+        mock_client.get.return_value = httpx.Response(429, text="Too Many Requests")
+        with self.assertLogs(
+            "career_app.adapters.universal_scraper", level="WARNING"
+        ) as logs:
+            empty_internshala = asyncio.run(
+                adapter.scrape_internshala("python", client=mock_client)
+            )
+        self.assertEqual(empty_internshala, [])
+        self.assertTrue(any("429" in msg for msg in logs.output))
+
+        # Adzuna skips empty redirect_url and empty title
+        adzuna_payload = {
+            "results": [
+                {"title": "Missing URL", "redirect_url": "", "description": "skip"},
+                {
+                    "title": "   ",
+                    "redirect_url": "https://example.com/no-title",
+                    "description": "skip",
+                },
+                {
+                    "title": "Valid Python Role",
+                    "redirect_url": "https://example.com/valid-job",
+                    "description": "Great role",
+                    "company": {"display_name": "Acme"},
+                    "location": {"display_name": "Bengaluru"},
+                },
+            ]
+        }
+        mock_client.get.return_value = httpx.Response(200, json=adzuna_payload)
+        with patch.dict(
+            "os.environ", {"ADZUNA_APP_ID": "id", "ADZUNA_APP_KEY": "key"}, clear=False
+        ):
+            adzuna_items = asyncio.run(
+                adapter.fetch_adzuna_jobs("python", client=mock_client)
+            )
+        self.assertEqual(len(adzuna_items), 1)
+        self.assertEqual(adzuna_items[0]["title"], "Valid Python Role")
+        self.assertEqual(adzuna_items[0]["description"], "Great role")
+
+        # YouTube unescapes HTML entities BEFORE slicing [:200]
+        raw_desc = ("a" * 195) + "&amp;xyz123456"
+        yt_payload = {
+            "items": [
+                {
+                    "id": {"videoId": "vid123"},
+                    "snippet": {
+                        "title": "Python &amp; Django",
+                        "channelTitle": "Code &amp; Coffee",
+                        "description": raw_desc,
+                    },
+                }
+            ]
+        }
+        mock_client.get.return_value = httpx.Response(200, json=yt_payload)
+        with patch.dict("os.environ", {"YOUTUBE_API_KEY": "yt-key"}, clear=False):
+            yt_items = asyncio.run(
+                adapter.fetch_youtube_tutorials("python", client=mock_client)
+            )
+        self.assertEqual(len(yt_items), 1)
+        self.assertEqual(yt_items[0]["title"], "Python & Django")
+        self.assertEqual(yt_items[0]["provider"], "YouTube - Code & Coffee")
+        self.assertEqual(yt_items[0]["description"], ("a" * 195) + "&xyz1...")
+
+        # Bing Base64 URL decoding + word-boundary title truncation + non-200 warning
+        target_url = "https://unstop.com/jobs/senior-python-engineer"
+        encoded = "a1" + base64.urlsafe_b64encode(target_url.encode("utf-8")).decode(
+            "utf-8"
+        ).rstrip("=")
+        long_bing_title = (
+            "Senior Python Backend Software Engineer Building Scalable "
+            "Distributed Cloud Platform Microservices Today"
+        )
+        bing_html = f"""
+        <ul>
+          <li class="b_algo">
+            <h2><a href="https://www.bing.com/ck/a?u={encoded}">{long_bing_title}</a></h2>
+            <div class="b_caption">Awesome engineering role.</div>
+          </li>
+        </ul>
+        """
+        mock_client.get.return_value = httpx.Response(200, text=bing_html)
+        bing_items = asyncio.run(
+            adapter.scrape_google_dorks(
+                "python", "unstop.com", "Unstop", "job", client=mock_client
+            )
+        )
+        self.assertEqual(len(bing_items), 1)
+        self.assertEqual(bing_items[0]["url"], target_url)
+        self.assertEqual(bing_items[0]["opportunity_type"], "Job")
+        self.assertLessEqual(len(bing_items[0]["title"]), 100)
+        self.assertTrue(long_bing_title.startswith(bing_items[0]["title"]))
+        self.assertFalse(bing_items[0]["title"].endswith("Micro"))
+
+        mock_client.get.return_value = httpx.Response(503, text="Service Unavailable")
+        with self.assertLogs(
+            "career_app.adapters.universal_scraper", level="WARNING"
+        ) as bing_logs:
+            empty_bing = asyncio.run(
+                adapter.scrape_google_dorks(
+                    "python", "unstop.com", "Unstop", "job", client=mock_client
+                )
+            )
+        self.assertEqual(empty_bing, [])
+        self.assertTrue(any("503" in msg for msg in bing_logs.output))
+
+    def test_seed_db_is_idempotent_and_rejects_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_file = Path(tmp_dir) / "does_not_exist.json"
+            with self.assertRaises(CommandError):
+                call_command("seed_db", file=str(missing_file))
+
+            seed_file = Path(tmp_dir) / "seed.json"
+            seed_data = [
+                {
+                    "target_role": "QA Engineer",
+                    "mandatory_skills": ["Pytest", "Playwright"],
+                    "recommended_courses": [
+                        {
+                            "skill_name": "Pytest",
+                            "course_name": "Pytest Fundamentals",
+                            "provider": "SWAYAM",
+                            "url": "",
+                        }
+                    ],
+                    "interview_questions": ["How do you design regression suites?"],
+                }
+            ]
+            seed_file.write_text(json.dumps(seed_data), encoding="utf-8")
+
+            call_command("seed_db", file=str(seed_file), stdout=io.StringIO())
+            first_counts = (
+                CareerRole.objects.count(),
+                RoleSkill.objects.count(),
+                CourseRecommendation.objects.count(),
+                InterviewQuestion.objects.count(),
+            )
+            call_command("seed_db", file=str(seed_file), stdout=io.StringIO())
+            second_counts = (
+                CareerRole.objects.count(),
+                RoleSkill.objects.count(),
+                CourseRecommendation.objects.count(),
+                InterviewQuestion.objects.count(),
+            )
+
+            self.assertEqual(first_counts, (1, 2, 1, 1))
+            self.assertEqual(second_counts, first_counts)
+
+    def test_calculate_opportunity_relevance_uses_prefetched_skills_zero_queries(self):
+        opp = Opportunity.objects.create(
+            dedupe_hash="prefetch_opp_1",
+            title="Python Backend Developer",
+            provider="TechCorp",
+            opportunity_type="Job",
+            url="https://example.com/prefetch",
+            description="Build Django APIs",
+        )
+        OpportunitySkill.objects.create(opportunity=opp, skill_name="Python")
+        OpportunitySkill.objects.create(opportunity=opp, skill_name="Django")
+
+        prefetched_opp = Opportunity.objects.prefetch_related("required_skills").get(
+            pk=opp.pk
+        )
+        with self.assertNumQueries(0):
+            score, matches, reasoning = calculate_opportunity_relevance(
+                candidate_skills=["Python", "Django"],
+                target_role="Backend Developer",
+                opportunity=prefetched_opp,
+            )
+
+        self.assertEqual(score, 100.0)
+        self.assertCountEqual(matches, ["Python", "Django"])
+        self.assertIn("Python", reasoning)
+
+    def test_resilient_redis_cache_falls_back_to_locmem_and_honors_cooldown(self):
+        backend = resilient_cache_module.ResilientRedisCache(
+            "redis://127.0.0.1:1/0",
+            {"OPTIONS": {"fallback_location": "test-resilient-redis-fallback"}},
+        )
+        backend._fallback.clear()
+        with (
+            patch.object(resilient_cache_module, "_last_warn_time", None),
+            patch.object(
+                RedisCache, "set", side_effect=RedisTimeoutError("unreachable")
+            ) as mock_set,
+            patch.object(
+                RedisCache, "get", side_effect=RedisTimeoutError("should skip")
+            ) as mock_get,
+            self.assertLogs("core_project.cache", level="WARNING") as logs,
+        ):
+            backend.set("throttle_key", "cached_value", timeout=60)
+            self.assertEqual(backend.get("throttle_key"), "cached_value")
+            backend.set("other_key", 123, timeout=60)
+            self.assertEqual(backend.get("other_key"), 123)
+
+        self.assertEqual(mock_set.call_count, 1)
+        mock_get.assert_not_called()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("TimeoutError", logs.output[0])

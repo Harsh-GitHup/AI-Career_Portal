@@ -1,6 +1,8 @@
+import tempfile
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from rest_framework import status
 
@@ -9,10 +11,12 @@ from career_app.models import (
     CourseRecommendation,
     Opportunity,
     ProfileMatch,
+    ResumeAnalysis,
     RoleSkill,
     StudentProfile,
 )
 from career_app.tests.base import BaseCareerAppTestCase
+from career_app.views.auth import HealthCheckAPIView
 
 
 class IntegrationTests(BaseCareerAppTestCase):
@@ -160,7 +164,7 @@ class IntegrationTests(BaseCareerAppTestCase):
         response = self.client.post(f"/api/bookmark/{match.id}/")
         self.assertFalse(response.data["is_bookmarked"])
 
-    @patch("career_app.views.os.getenv", return_value=None)
+    @patch("career_app.views.ai.os.getenv", return_value=None)
     def test_chatbot_local_fallback(self, _mock_getenv):
         self.client.force_authenticate(user=self.user)
 
@@ -180,7 +184,7 @@ class IntegrationTests(BaseCareerAppTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-    @patch("career_app.views.os.getenv", return_value=None)
+    @patch("career_app.views.ai.os.getenv", return_value=None)
     def test_cover_letter_uses_local_fallback_without_api_key(self, _mock_getenv):
         self.client.force_authenticate(user=self.user)
 
@@ -194,7 +198,7 @@ class IntegrationTests(BaseCareerAppTestCase):
             ).cover_letter
         )
 
-    @patch("career_app.views.os.getenv", return_value=None)
+    @patch("career_app.views.ai.os.getenv", return_value=None)
     def test_interview_evaluation_uses_local_fallback_without_api_key(
         self, _mock_getenv
     ):
@@ -213,10 +217,11 @@ class IntegrationTests(BaseCareerAppTestCase):
         self.assertIn("Rating:", response.data["feedback"])
 
     @override_settings(GOOGLE_CLIENT_ID="test-google-client-id")
-    @patch("career_app.views.id_token.verify_oauth2_token")
+    @patch("career_app.views.auth.id_token.verify_oauth2_token")
     def test_social_login_creates_profile_and_returns_username(self, mock_verify):
         mock_verify.return_value = {
             "email": "google-user@example.com",
+            "email_verified": True,
             "name": "Google User",
         }
 
@@ -361,3 +366,172 @@ class IntegrationTests(BaseCareerAppTestCase):
         prov_res = self.client.get("/api/opportunities/providers/")
         self.assertNotIn("SpamType", types_res.data)
         self.assertNotIn("SpamProvider", prov_res.data)
+
+    def test_opportunities_is_free_validation_and_filtering(self):
+        Opportunity.objects.create(
+            dedupe_hash="opp_paid_1",
+            title="Paid Workshop",
+            provider="LearnCorp",
+            opportunity_type="Course",
+            is_free=False,
+            url="https://example.com/paid",
+        )
+
+        bad_res = self.client.get("/api/opportunities/", {"is_free": "maybe"})
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        free_res = self.client.get("/api/opportunities/", {"is_free": "true"})
+        self.assertEqual(free_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [r["title"] for r in free_res.data["results"]], ["Django Developer"]
+        )
+
+        paid_res = self.client.get("/api/opportunities/", {"is_free": "false"})
+        self.assertEqual(paid_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [r["title"] for r in paid_res.data["results"]], ["Paid Workshop"]
+        )
+
+    def test_recommendations_without_profile_creates_zero_profiles(self):
+        noprofile_user = User.objects.create_user(
+            username="noprofile", password="Str0ng!Password2026"
+        )
+        self.client.force_authenticate(user=noprofile_user)
+
+        res = self.client.get("/api/recommendations/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data, {"schemes": [], "opportunities": []})
+        self.assertFalse(StudentProfile.objects.filter(user=noprofile_user).exists())
+
+    def test_toggle_bookmark_unknown_opportunity_returns_404(self):
+        self.client.force_authenticate(user=self.user)
+        res = self.client.post("/api/bookmark/999999/")
+        self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_interview_evaluate_returns_404_for_missing_or_foreign_analysis_id(self):
+        other_user = User.objects.create_user(
+            username="other_iv_user", password="Str0ng!Password2026"
+        )
+        foreign_analysis = ResumeAnalysis.objects.create(
+            user=other_user,
+            target_role="Software Engineer",
+        )
+        self.client.force_authenticate(user=self.user)
+
+        missing_res = self.client.post(
+            "/api/interview-evaluate/",
+            {"question": "Q", "answer": "A", "analysis_id": 999999},
+            format="json",
+        )
+        self.assertEqual(missing_res.status_code, status.HTTP_404_NOT_FOUND)
+
+        foreign_res = self.client.post(
+            "/api/interview-evaluate/",
+            {"question": "Q", "answer": "A", "analysis_id": foreign_analysis.id},
+            format="json",
+        )
+        self.assertEqual(foreign_res.status_code, status.HTTP_404_NOT_FOUND)
+
+    @patch("career_app.views.resumes.analyze_resume")
+    @patch("career_app.tasks.run_universal_scraper.delay")
+    def test_authenticated_upload_preserves_full_name_and_interview_feedbacks(
+        self, _mock_delay, mock_analyze
+    ):
+        self.profile.full_name = "Alice Existing"
+        self.profile.interview_feedbacks = {
+            "Tell me about yourself": {
+                "answer": "Existing answer",
+                "feedback": "Existing feedback",
+            }
+        }
+        self.profile.save(update_fields=["full_name", "interview_feedbacks"])
+
+        class MockAnalysis:
+            full_name = "Parsed Resume Name"
+            target_professions = ["Backend Engineer"]
+            extracted_skills = ["Python"]
+            skill_gaps = []
+            recommended_courses = []
+            resume_improvements = []
+            interview_questions = []
+            summary = "Updated bio"
+            projects = []
+            experience = []
+            academic_records = []
+
+        mock_analyze.return_value = MockAnalysis()
+        self.client.force_authenticate(user=self.user)
+        pdf = SimpleUploadedFile(
+            "cv.pdf", b"%PDF-1.4\ncontent", content_type="application/pdf"
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp_media,
+            override_settings(MEDIA_ROOT=tmp_media),
+        ):
+            res = self.client.post(
+                "/api/upload-resume/", {"resume": pdf}, format="multipart"
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["candidate_name"], "Parsed Resume Name")
+        self.assertEqual(res.data["full_name"], "Alice Existing")
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.full_name, "Alice Existing")
+        self.assertEqual(
+            self.profile.interview_feedbacks,
+            {
+                "Tell me about yourself": {
+                    "answer": "Existing answer",
+                    "feedback": "Existing feedback",
+                }
+            },
+        )
+
+    def test_health_check_is_exempt_from_throttling(self):
+        self.assertEqual(HealthCheckAPIView.throttle_classes, ())
+        for idx in range(65):
+            res = self.client.get("/api/health/")
+            self.assertEqual(
+                res.status_code,
+                status.HTTP_200_OK,
+                f"Expected 200 on health request #{idx + 1}",
+            )
+
+    @patch("career_app.views.resumes.analyze_resume")
+    @patch("career_app.tasks.run_universal_scraper.delay")
+    def test_authenticated_upload_with_empty_name_preserves_student_default(
+        self, _mock_delay, mock_analyze
+    ):
+        self.assertEqual(self.profile.full_name, "Student")
+
+        class MockAnalysis:
+            full_name = ""
+            target_professions = ["Backend Engineer"]
+            extracted_skills = ["Python"]
+            skill_gaps = []
+            recommended_courses = []
+            resume_improvements = []
+            interview_questions = []
+            summary = "Bio"
+            projects = []
+            experience = []
+            academic_records = []
+
+        mock_analyze.return_value = MockAnalysis()
+        self.client.force_authenticate(user=self.user)
+        pdf = SimpleUploadedFile(
+            "empty_name.pdf", b"%PDF-1.4\ncontent", content_type="application/pdf"
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp_media,
+            override_settings(MEDIA_ROOT=tmp_media),
+        ):
+            res = self.client.post(
+                "/api/upload-resume/", {"resume": pdf}, format="multipart"
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["full_name"], "Student")
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.full_name, "Student")

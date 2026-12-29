@@ -1,4 +1,5 @@
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -9,6 +10,7 @@ class BaseCareerAppTestCase(TestCase):
     """Shared fixtures for career_app test modules."""
 
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.user = User.objects.create_user(
             username="testuser", password="testpassword"
