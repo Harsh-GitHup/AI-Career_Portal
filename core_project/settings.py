@@ -25,10 +25,12 @@ DEBUG = _env_bool("DEBUG", default=False)
 if (
     not DEBUG
     and not _IS_TESTING
-    and (not SECRET_KEY or SECRET_KEY == _INSECURE_DEFAULT_SECRET)
+    and (
+        not SECRET_KEY or SECRET_KEY == _INSECURE_DEFAULT_SECRET or len(SECRET_KEY) < 32
+    )
 ):
     raise ImproperlyConfigured(
-        "DJANGO_SECRET_KEY must be set to a strong random value when DEBUG=False."
+        "DJANGO_SECRET_KEY must be set to a strong random value (at least 32 characters) when DEBUG=False."
     )
 _default_hosts = "*" if DEBUG else "127.0.0.1,localhost"
 ALLOWED_HOSTS = [
@@ -165,11 +167,32 @@ STORAGES = {
 }
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
-SERVE_MEDIA = _env_bool("SERVE_MEDIA", default=True)
+SERVE_MEDIA = _env_bool("SERVE_MEDIA", default=DEBUG)
+ENABLE_HEAVY_LOCAL_NLP = _env_bool("ENABLE_HEAVY_LOCAL_NLP", default=False)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Celery & Broker Settings (supports Upstash REDIS_URL fallback with TLS rediss://)
 _REDIS_URL = os.getenv("REDIS_URL", "").strip()
+# Use built-in RedisCache when REDIS_URL is configured outside tests; keep LocMemCache for local/test runs
+CACHES = (
+    {
+        "default": {
+            "BACKEND": "core_project.cache.ResilientRedisCache",
+            "LOCATION": _REDIS_URL,
+            "OPTIONS": {
+                "socket_connect_timeout": 1,
+                "socket_timeout": 1,
+            },
+        }
+    }
+    if (_REDIS_URL and not _IS_TESTING)
+    else {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "careerai-default-cache",
+        }
+    }
+)
 CELERY_BROKER_URL = (
     os.getenv("CELERY_BROKER_URL") or _REDIS_URL or "redis://127.0.0.1:6379/0"
 )
@@ -198,6 +221,19 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework.authentication.SessionAuthentication",
     ),
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "60/hour",
+        "user": "300/hour",
+        "auth": "10/minute",
+        "upload_anon": "5/hour",
+        "upload_user": "20/hour",
+        "ai": "30/hour",
+    },
 }
 
 # Cross-origin session cookies: use SameSite=None + Secure in HTTPS production (Vercel <-> Render)

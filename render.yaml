@@ -28,7 +28,10 @@ services:
       - key: CSRF_COOKIE_SAMESITE
         value: None
       - key: SERVE_MEDIA
-        value: "True"
+        value: "False"
+      - key: ENABLE_HEAVY_LOCAL_NLP
+        value: "False"
+      # Postgres schema/query parity is checked by the CI postgres-tests job.
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL
