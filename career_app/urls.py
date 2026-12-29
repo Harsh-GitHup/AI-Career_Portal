@@ -19,6 +19,7 @@ from .views import (
     OpportunityTypesAPIView,
     RecommendedMatchesAPIView,
     RegisterAPIView,
+    ResumeAnalysisFileAPIView,
     ResumeAnalysisHistoryAPIView,
     SocialLoginAPIView,
     StudentProfileViewSet,
@@ -37,6 +38,11 @@ urlpatterns = [
         "resume-history/",
         ResumeAnalysisHistoryAPIView.as_view(),
         name="api_resume_history",
+    ),
+    path(
+        "resume-history/<int:analysis_id>/file/",
+        ResumeAnalysisFileAPIView.as_view(),
+        name="api_resume_file",
     ),
     path(
         "cover-letter-history/",
