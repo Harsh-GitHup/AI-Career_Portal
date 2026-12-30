@@ -66,6 +66,10 @@ class EndToEndTests(BaseCareerAppTestCase):
         self.profile.refresh_from_db()
         self.assertEqual(self.profile.full_name, "Jane Doe")
         self.assertEqual(
+            response.data["analysis_id"],
+            ResumeAnalysis.objects.get(user=self.user).id,
+        )
+        self.assertEqual(
             ResumeAnalysis.objects.get(user=self.user).candidate_name, "Jane Doe"
         )
 
@@ -170,9 +174,16 @@ class EndToEndTests(BaseCareerAppTestCase):
     )
     @patch("career_app.local_nlp.models.get_sentence_model", return_value=None)
     @patch("career_app.local_nlp.models.get_zero_shot", return_value=None)
+    @patch("career_app.local_nlp.models.get_spacy", return_value=None)
     @patch("pypdf.PdfReader")
     def test_e2e_resume_upload_local_nlp_persists_profile_and_recommendations(
-        self, mock_pdf_reader, _mock_zs, _mock_st, _mock_delay, _mock_getenv
+        self,
+        mock_pdf_reader,
+        _mock_spacy,
+        _mock_zs,
+        _mock_st,
+        _mock_delay,
+        _mock_getenv,
     ):
         ds_role = CareerRole.objects.create(
             title="Data Scientist / ML Engineer",

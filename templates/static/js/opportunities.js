@@ -353,20 +353,16 @@ async function toggleBookmark(oppId, btnElement) {
 
     const icon = btnElement.querySelector('i');
     const isCurrentlySaved = icon.classList.contains('fa-solid');
+    const savedClasses = ['text-rose-500', 'bg-rose-50', 'border-rose-100', 'hover:bg-rose-100'];
+    const unsavedClasses = ['text-slate-400', 'bg-white', 'border-slate-200', 'hover:text-rose-500', 'hover:border-rose-200', 'hover:bg-rose-50'];
+    const applyBookmarkState = (saved) => {
+        icon.classList.toggle('fa-solid', saved);
+        icon.classList.toggle('fa-regular', !saved);
+        btnElement.classList.remove(...(saved ? unsavedClasses : savedClasses));
+        btnElement.classList.add(...(saved ? savedClasses : unsavedClasses));
+    };
 
-    if (isCurrentlySaved) {
-        icon.classList.remove('fa-solid');
-        icon.classList.add('fa-regular');
-        btnElement.classList.replace('text-rose-500', 'text-gray-400');
-        btnElement.classList.replace('bg-rose-50', 'bg-gray-50');
-        btnElement.classList.replace('hover:bg-rose-100', 'hover:bg-rose-50');
-    } else {
-        icon.classList.remove('fa-regular');
-        icon.classList.add('fa-solid');
-        btnElement.classList.replace('text-gray-400', 'text-rose-500');
-        btnElement.classList.replace('bg-gray-50', 'bg-rose-50');
-        btnElement.classList.replace('hover:bg-rose-50', 'hover:bg-rose-100');
-    }
+    applyBookmarkState(!isCurrentlySaved);
 
     try {
         const res = await csrfFetch(`${API_BASE_URL}/bookmark/${oppId}/`, {
@@ -386,12 +382,7 @@ async function toggleBookmark(oppId, btnElement) {
     } catch (e) {
         console.error(e);
         showToast('Failed to sync bookmark. Please try again.', 'error');
-        icon.classList.toggle('fa-solid', isCurrentlySaved);
-        icon.classList.toggle('fa-regular', !isCurrentlySaved);
-        btnElement.classList.toggle('text-rose-500', isCurrentlySaved);
-        btnElement.classList.toggle('text-gray-400', !isCurrentlySaved);
-        btnElement.classList.toggle('bg-rose-50', isCurrentlySaved);
-        btnElement.classList.toggle('bg-gray-50', !isCurrentlySaved);
+        applyBookmarkState(isCurrentlySaved);
     }
 }
 

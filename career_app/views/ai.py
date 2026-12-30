@@ -166,7 +166,8 @@ class GenerateCoverLetterAPIView(APIView):
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
-                    "Cover letter provider unavailable; using local fallback: %s", exc
+                    "Cover letter provider unavailable; using local fallback: %s",
+                    type(exc).__name__,
                 )
 
         if not cover_letter:
@@ -251,7 +252,7 @@ class InterviewEvaluationAPIView(APIView):
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Interview evaluation provider unavailable; using local fallback: %s",
-                    exc,
+                    type(exc).__name__,
                 )
 
         if not feedback:

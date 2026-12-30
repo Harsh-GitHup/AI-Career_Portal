@@ -26,7 +26,7 @@ from career_app.local_nlp_trainer import (
     clear_role_classifier_cache,
     train_and_save_role_classifier,
 )
-from career_app.matching import sync_profile_matches
+from career_app.matching import sync_matches_for_role, sync_profile_matches
 from career_app.ml_pipeline import (
     _analyze_resume_locally,
     _is_word_per_line_text,
@@ -42,7 +42,7 @@ from career_app.models import (
     RoleSkill,
     StudentProfile,
 )
-from career_app.tasks import nightly_refresh_all_profiles
+from career_app.tasks import nightly_refresh_all_profiles, run_universal_scraper
 
 
 class UnitTests(TestCase):
@@ -519,6 +519,61 @@ Certifications: Full Stack Python Development Certification
         self.assertEqual(mock_delay.call_count, 2)
         mock_delay.assert_any_call(p1.id, sync_role_peers=True)
         mock_delay.assert_any_call(p3.id, sync_role_peers=True)
+
+    @patch("career_app.tasks.calculate_matches_for_profile.delay")
+    @patch("career_app.adapters.universal_scraper.UniversalScraperAdapter.fetch_all")
+    def test_run_universal_scraper_uses_sync_matches_for_role(
+        self, mock_fetch_all, mock_calc_delay
+    ):
+        mock_fetch_all.return_value = []
+        u1 = User.objects.create_user(username="role_u1", password="strongpassword!")
+        u2 = User.objects.create_user(username="role_u2", password="strongpassword!")
+        u3 = User.objects.create_user(username="role_u3", password="strongpassword!")
+
+        p1 = StudentProfile.objects.create(
+            user=u1, target_role="Data Scientist", current_skills=["Python"]
+        )
+        p2 = StudentProfile.objects.create(
+            user=u2, target_role="  data scientist  ", current_skills=["Python"]
+        )
+        other = StudentProfile.objects.create(
+            user=u3, target_role="Backend Engineer", current_skills=["Python"]
+        )
+        guest = StudentProfile.objects.create(
+            user=None, target_role="Data Scientist", current_skills=["Python"]
+        )
+
+        opp = Opportunity.objects.create(
+            dedupe_hash="role_sync_opp",
+            title="Data Scientist Role",
+            provider="Acme",
+            opportunity_type="Job",
+            url="https://example.com/ds",
+        )
+        OpportunitySkill.objects.create(opportunity=opp, skill_name="Python")
+
+        with patch(
+            "career_app.tasks.sync_matches_for_role",
+            wraps=sync_matches_for_role,
+        ) as mock_sync_role:
+            run_universal_scraper.run(p1.id, sync_role_peers=True)
+
+        mock_calc_delay.assert_called_once_with(p1.id)
+        mock_sync_role.assert_called_once_with(
+            "Data Scientist", exclude_profile_id=p1.id
+        )
+        self.assertTrue(
+            ProfileMatch.objects.filter(profile=p2, opportunity=opp).exists()
+        )
+        self.assertFalse(
+            ProfileMatch.objects.filter(profile=p1, opportunity=opp).exists()
+        )
+        self.assertFalse(
+            ProfileMatch.objects.filter(profile=other, opportunity=opp).exists()
+        )
+        self.assertFalse(
+            ProfileMatch.objects.filter(profile=guest, opportunity=opp).exists()
+        )
 
     def test_universal_scraper_normalization_guards_and_warnings(self):
         adapter = UniversalScraperAdapter()

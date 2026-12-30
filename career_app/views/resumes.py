@@ -144,6 +144,7 @@ class UploadResumeAPIView(APIView):
                 return Response(
                     {
                         "profile_id": None,
+                        "analysis_id": None,
                         "persisted": False,
                         "full_name": analysis.full_name,
                         "candidate_name": analysis.full_name,
@@ -185,7 +186,7 @@ class UploadResumeAPIView(APIView):
                 profile.readiness_score = readiness_score
                 profile.save()
 
-                ResumeAnalysis.objects.create(
+                analysis_record = ResumeAnalysis.objects.create(
                     user=request.user,
                     candidate_name=candidate_name,
                     resume_file=resume_file,
@@ -251,6 +252,7 @@ class UploadResumeAPIView(APIView):
             return Response(
                 {
                     "profile_id": profile.id,
+                    "analysis_id": analysis_record.id,
                     "persisted": True,
                     "full_name": profile.full_name,
                     "candidate_name": analysis.full_name,

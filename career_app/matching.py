@@ -53,17 +53,20 @@ def sync_profile_matches(profile: StudentProfile) -> int:
     return len(rows)
 
 
-def sync_matches_for_role(target_role: str) -> int:
-    """Re-score authenticated profiles sharing target_role (case-insensitive exact match)."""
-    role = (target_role or "").strip()
-    if not role:
+def sync_matches_for_role(
+    target_role: str, exclude_profile_id: int | None = None
+) -> int:
+    """Re-score authenticated profiles sharing target_role (stripped case-insensitive match)."""
+    role_key = (target_role or "").strip().casefold()
+    if not role_key:
         return 0
 
-    profiles = StudentProfile.objects.filter(
-        user__isnull=False,
-        target_role__iexact=role,
-    )
+    profiles = StudentProfile.objects.filter(user__isnull=False).exclude(target_role="")
+    if exclude_profile_id is not None:
+        profiles = profiles.exclude(id=exclude_profile_id)
+
     total_persisted = 0
     for profile in profiles:
-        total_persisted += sync_profile_matches(profile)
+        if (profile.target_role or "").strip().casefold() == role_key:
+            total_persisted += sync_profile_matches(profile)
     return total_persisted

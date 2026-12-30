@@ -137,6 +137,7 @@ class SecurityTests(BaseCareerAppTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIsNone(response.data["profile_id"])
+        self.assertIsNone(response.data["analysis_id"])
         self.assertFalse(response.data["persisted"])
         self.assertEqual(response.data["candidate_name"], "Attacker Name")
         self.profile.refresh_from_db()
@@ -224,6 +225,7 @@ class SecurityTests(BaseCareerAppTestCase):
 
         settings_path = str(Path(settings.BASE_DIR) / "core_project" / "settings.py")
         with (
+            patch("dotenv.load_dotenv"),
             patch("sys.argv", ["manage.py", "check"]),
             patch.dict(
                 os.environ,
@@ -238,6 +240,7 @@ class SecurityTests(BaseCareerAppTestCase):
             "prod-random-secret-key-with-plenty-of-entropy-and-length-64chars!"
         )
         with (
+            patch("dotenv.load_dotenv"),
             patch("sys.argv", ["manage.py", "check"]),
             patch.dict(
                 os.environ,

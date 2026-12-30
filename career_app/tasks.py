@@ -3,7 +3,7 @@ import logging
 from celery import shared_task
 from django.db import transaction
 
-from .matching import sync_profile_matches
+from .matching import sync_matches_for_role, sync_profile_matches
 from .models import Opportunity, OpportunitySkill, StudentProfile
 
 logger = logging.getLogger(__name__)
@@ -43,20 +43,16 @@ def run_universal_scraper(self, profile_id: int, sync_role_peers: bool = False):
         # Trigger match scoring after fresh data ingestion
         calculate_matches_for_profile.delay(profile_id)
 
-        role_key = (profile.target_role or "").strip().casefold()
-        if sync_role_peers and role_key:
-            peer_ids = [
-                pid
-                for pid, raw_role in (
-                    StudentProfile.objects.filter(user__isnull=False)
-                    .exclude(id=profile_id)
-                    .exclude(target_role="")
-                    .values_list("id", "target_role")
-                )
-                if (raw_role or "").strip().casefold() == role_key
-            ]
-            for pid in peer_ids:
-                calculate_matches_for_profile.delay(pid)
+        if sync_role_peers and (profile.target_role or "").strip():
+            peer_matches = sync_matches_for_role(
+                profile.target_role, exclude_profile_id=profile_id
+            )
+            logger.info(
+                "Synced %d peer matches for role %r (excluding profile #%s).",
+                peer_matches,
+                profile.target_role,
+                profile_id,
+            )
 
     except StudentProfile.DoesNotExist:
         logger.error("Profile %s not found for universal scraper task.", profile_id)

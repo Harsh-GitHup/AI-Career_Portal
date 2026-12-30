@@ -34,6 +34,7 @@ services:
       # Postgres schema/query parity is checked by the CI postgres-tests job.
       - key: DATABASE_URL
         sync: false
+      # ResilientRedisCache falls back to per-process LocMemCache if Redis is unreachable (sized for --workers 1).
       - key: REDIS_PREFIX
         value: django
       - key: REDIS_URL
