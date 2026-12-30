@@ -79,12 +79,24 @@ class StudentProfileSerializer(serializers.ModelSerializer):
     academics = AcademicRecordSerializer(many=True, read_only=True)
     first_name = serializers.SerializerMethodField()
     last_name = serializers.SerializerMethodField()
+    latest_candidate_name = serializers.SerializerMethodField()
 
     def get_first_name(self, obj):
         return obj.user.first_name if obj.user else ""
 
     def get_last_name(self, obj):
         return obj.user.last_name if obj.user else ""
+
+    def get_latest_candidate_name(self, obj):
+        if not obj.user_id:
+            return ""
+        return (
+            ResumeAnalysis.objects.filter(user_id=obj.user_id)
+            .order_by("-created_at", "-id")
+            .values_list("candidate_name", flat=True)
+            .first()
+            or ""
+        )
 
     class Meta:
         model = StudentProfile
@@ -93,6 +105,7 @@ class StudentProfileSerializer(serializers.ModelSerializer):
             "first_name",
             "last_name",
             "full_name",
+            "latest_candidate_name",
             "bio",
             "target_role",
             "current_skills",
