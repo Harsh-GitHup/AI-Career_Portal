@@ -2,7 +2,7 @@
 
 from .generators import evaluate_local_interview_answer, generate_local_cover_letter
 from .models import get_sentence_model, get_spacy, get_zero_shot
-from .parser import LocalNLPResumeParser
+from .parser import LocalNLPResumeParser, normalize_discovered_role
 
 __all__ = [
     "LocalNLPResumeParser",
@@ -11,4 +11,5 @@ __all__ = [
     "get_sentence_model",
     "get_spacy",
     "get_zero_shot",
+    "normalize_discovered_role",
 ]

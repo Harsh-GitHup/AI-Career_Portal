@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
 
 import joblib
+from django.db import transaction
 
 logger = logging.getLogger(__name__)
 
@@ -19,19 +22,39 @@ MODEL_ARTIFACT_PATH = (
 _ROLE_TAG_TO_CANONICAL: dict[str, str] = {
     "full stack web developer": "Full Stack Web Developer",
     "full stack python developer": "Full Stack Web Developer",
-    "frontend developer": "Full Stack Web Developer",
-    "front-end developer": "Full Stack Web Developer",
-    "backend developer": "Full Stack Web Developer",
-    "back-end developer": "Full Stack Web Developer",
-    "web developer": "Full Stack Web Developer",
-    "python developer": "Full Stack Web Developer",
-    "software engineer": "Full Stack Web Developer",
     ".net developer": "Full Stack Web Developer",
     ".net full stack developer": "Full Stack Web Developer",
+    "frontend developer": "Frontend Developer",
+    "front-end developer": "Frontend Developer",
+    "front end developer": "Frontend Developer",
+    "react developer": "Frontend Developer",
+    "angular developer": "Frontend Developer",
+    "backend developer": "Backend Developer",
+    "back-end developer": "Backend Developer",
+    "back end developer": "Backend Developer",
+    "python developer": "Backend Developer",
+    "django developer": "Backend Developer",
+    "software engineer": "Backend Developer",
     "data scientist / ml engineer": "Data Scientist / ML Engineer",
     "data scientist": "Data Scientist / ML Engineer",
     "ml engineer": "Data Scientist / ML Engineer",
-    "data analyst": "Data Scientist / ML Engineer",
+    "data analyst": "Data Analyst",
+    "business intelligence analyst": "Data Analyst",
+    "devops engineer": "DevOps / Cloud Engineer",
+    "cloud engineer": "DevOps / Cloud Engineer",
+    "devops / cloud engineer": "DevOps / Cloud Engineer",
+    "mobile developer": "Mobile App Developer",
+    "mobile app developer": "Mobile App Developer",
+    "flutter developer": "Mobile App Developer",
+    "react native developer": "Mobile App Developer",
+    "android developer": "Mobile App Developer",
+    "ios developer": "Mobile App Developer",
+    "qa engineer": "QA / Test Engineer",
+    "test engineer": "QA / Test Engineer",
+    "qa / test engineer": "QA / Test Engineer",
+    "sdet": "QA / Test Engineer",
+    "cybersecurity analyst": "Cybersecurity Analyst",
+    "security analyst": "Cybersecurity Analyst",
     "human resources (hr) executive": "Human Resources (HR) Executive",
     "hr executive": "Human Resources (HR) Executive",
     "mechanical design engineer": "Mechanical Design Engineer",
@@ -60,8 +83,7 @@ _NON_TECH_SPAM_TITLE_RE = re.compile(
 )
 
 # Balanced stack prototypes anchored to canonical DB CareerRoles so diverse resume
-# stacks (.NET, React/Angular, Python Backend, Data Analyst/BI, CAD, UX, Support)
-# generalize cleanly even when individual stack keywords aren't in RoleSkill.
+# stacks generalize cleanly even when individual stack keywords aren't in RoleSkill.
 _DOMAIN_STACK_PROTOTYPES: dict[str, list[str]] = {
     "Full Stack Web Developer": [
         (
@@ -76,15 +98,27 @@ _DOMAIN_STACK_PROTOTYPES: dict[str, list[str]] = {
             "AJAX jQuery JavaScript HTML5 CSS3 Bootstrap Firebase Microservices Azure "
             "Swagger Postman RESTful API Dependency Injection SOLID"
         ),
+    ],
+    "Frontend Developer": [
         (
-            "Backend Developer Software Engineer API architecture database modeling "
-            "microservices cloud deployment Railway Render Vercel GitHub Actions CI/CD "
-            "automation scripts File Organizer Voice Assistant CRM web portal"
+            "Frontend Developer Front-End UI Engineer HTML5 CSS3 SCSS JavaScript ES6 "
+            "TypeScript React Angular Vue.js Next.js Tailwind CSS Bootstrap Vite "
+            "responsive web design DOM manipulation cross-browser compatibility Vercel"
         ),
         (
-            "Frontend Developer UI engineer Angular React TypeScript JavaScript SCSS "
-            "Tailwind CSS Bootstrap Vite responsive web design state management "
-            "OpenWeatherMap API collaborative Kanban workspace dashboard"
+            "Web UI Developer building interactive dashboards SPAs component libraries "
+            "state management accessibility WCAG animations Figma handoff"
+        ),
+    ],
+    "Backend Developer": [
+        (
+            "Backend Developer Software Engineer Python Django Django REST Framework "
+            "Flask FastAPI Node.js Express.js Java Go SQL MySQL PostgreSQL MongoDB "
+            "Redis Celery REST APIs JWT OAuth2 Docker microservices Postman Swagger"
+        ),
+        (
+            "API architecture database modeling query optimization caching async workers "
+            "server-side authentication RBAC cloud deployment Railway Render"
         ),
     ],
     "Data Scientist / ML Engineer": [
@@ -94,13 +128,47 @@ _DOMAIN_STACK_PROTOTYPES: dict[str, list[str]] = {
             "Analysis EDA feature engineering predictive modeling cross-validation"
         ),
         (
-            "Data Analyst Business Intelligence SQL Excel Power BI Tableau Matplotlib "
-            "Seaborn Data Visualization dashboards KPI reporting Deloitte Data Analytics "
-            "data cleaning statistical analysis regression classification clustering"
+            "ML.NET prediction service campus placement prediction IBM Hack Challenge "
+            "LangChain RAG embeddings neural networks model evaluation"
+        ),
+    ],
+    "Data Analyst": [
+        (
+            "Data Analyst Business Intelligence BI SQL Excel Power BI Tableau Matplotlib "
+            "Seaborn dashboards KPI reporting Deloitte Data Analytics data cleaning "
+            "statistical analysis pivot tables stakeholder insights"
         ),
         (
-            "ML.NET prediction service campus placement prediction IBM Hack Challenge "
-            "salary analysis Google Play Store dataset correlation insights model accuracy"
+            "Reporting analyst sales analysis Google Play Store dataset correlation "
+            "insights data storytelling A/B testing cohort retention metrics"
+        ),
+    ],
+    "DevOps / Cloud Engineer": [
+        (
+            "DevOps Cloud Engineer Site Reliability SRE Linux Docker Kubernetes CI/CD "
+            "GitHub Actions Jenkins Terraform Ansible AWS Azure GCP Nginx monitoring "
+            "Prometheus Grafana infrastructure as code IAM containers"
+        ),
+    ],
+    "Mobile App Developer": [
+        (
+            "Mobile App Developer Flutter Dart React Native Kotlin Swift Android iOS "
+            "Firebase push notifications Play Store App Store REST APIs offline cache "
+            "mobile UI lifecycle state management"
+        ),
+    ],
+    "QA / Test Engineer": [
+        (
+            "QA Quality Assurance Test Engineer SDET Automation Testing Selenium "
+            "Playwright Pytest Cypress Jest Postman API testing regression suite "
+            "CI/CD bug triage test plans flaky tests"
+        ),
+    ],
+    "Cybersecurity Analyst": [
+        (
+            "Cybersecurity Analyst Information Security SOC Analyst Linux Network Security "
+            "SIEM Splunk OWASP Top 10 Penetration Testing Burp Suite Wireshark "
+            "vulnerability assessment incident response threat hunting Python"
         ),
     ],
     "Human Resources (HR) Executive": [
@@ -132,8 +200,74 @@ _DOMAIN_STACK_PROTOTYPES: dict[str, list[str]] = {
 }
 
 _MODEL_LOCK = threading.Lock()
+_TRAIN_LOCK = threading.Lock()
 _MODEL_CACHE: dict[str, Any] | None = None
 _MODEL_LOAD_ATTEMPTED = False
+_PLACEHOLDER_ROLES = {"", "student", "undecided", "junior analyst"}
+
+
+def register_discovered_role(
+    role_title: str,
+    skills: list[str] | None = None,
+    *,
+    source: str = "resume",
+) -> tuple[str | None, bool]:
+    """Validate and persist a newly discovered CareerRole with baseline skills/questions.
+
+    Returns ``(canonical_title, created)``. Returns ``(None, False)`` when ``role_title``
+    does not pass strict role validation rules.
+    """
+    from career_app.local_nlp.parser import normalize_discovered_role
+    from career_app.models import CareerRole, InterviewQuestion, RoleSkill
+
+    existing_titles = list(CareerRole.objects.values_list("title", flat=True))
+    normalized = normalize_discovered_role(role_title, existing_titles=existing_titles)
+    if not normalized:
+        return None, False
+
+    existing = CareerRole.objects.filter(title__iexact=normalized).first()
+    if existing is not None:
+        return existing.title, False
+
+    with transaction.atomic():
+        role_obj, created = CareerRole.objects.get_or_create(
+            title=normalized,
+            defaults={
+                "description": (
+                    f"Auto-discovered career role from uploaded {source} data."
+                )
+            },
+        )
+        if not created:
+            return role_obj.title, False
+
+        seen_skills: set[str] = set()
+        for raw_skill in skills or []:
+            skill_name = str(raw_skill or "").strip()[:100]
+            key = skill_name.casefold()
+            if not skill_name or key in seen_skills:
+                continue
+            seen_skills.add(key)
+            RoleSkill.objects.get_or_create(role=role_obj, skill_name=skill_name)
+            if len(seen_skills) >= 6:
+                break
+
+        default_questions = [
+            f"Which project best demonstrates your readiness for a {role_obj.title} role?",
+            f"How would you approach a difficult technical problem in a {role_obj.title} role?",
+            "Describe a measurable result you achieved and how you validated it.",
+            "Tell me about a time you received difficult feedback and acted on it.",
+            f"What would you learn first to become more effective as a {role_obj.title}?",
+        ]
+        for q_text in default_questions:
+            InterviewQuestion.objects.get_or_create(role=role_obj, question_text=q_text)
+
+    logger.info(
+        "Auto-discovered new CareerRole %r with %d skills.",
+        role_obj.title,
+        len(seen_skills),
+    )
+    return role_obj.title, True
 
 
 def clear_role_classifier_cache() -> None:
@@ -152,6 +286,7 @@ def build_training_dataset() -> tuple[
         CareerRole,
         CourseRecommendation,
         Opportunity,
+        ResumeAnalysis,
     )
 
     roles = list(CareerRole.objects.prefetch_related("skills", "questions").all())
@@ -167,6 +302,7 @@ def build_training_dataset() -> tuple[
         "interview_questions": 0,
         "course_recommendations": 0,
         "opportunities": 0,
+        "resume_analyses": 0,
         "domain_prototypes": 0,
     }
 
@@ -238,6 +374,39 @@ def build_training_dataset() -> tuple[
         weights.append(1.0)
         sources["opportunities"] += 1
 
+    # Add non-PII uploaded ResumeAnalysis records mapped to active CareerRoles
+    role_by_lower = {title.casefold(): title for title in role_titles}
+    for (
+        analysis_role,
+        analysis_skills,
+        analysis_projects,
+        analysis_exp,
+    ) in ResumeAnalysis.objects.exclude(target_role="").values_list(
+        "target_role", "current_skills", "projects", "experience"
+    ):
+        role_key = str(analysis_role or "").strip().casefold()
+        if role_key in _PLACEHOLDER_ROLES or role_key not in role_by_lower:
+            continue
+        skills_list = [
+            str(s).strip()
+            for s in (analysis_skills or [])
+            if isinstance(s, str) and s.strip()
+        ]
+        if not skills_list:
+            continue
+        entry_titles = []
+        for entry in list(analysis_projects or [])[:4] + list(analysis_exp or [])[:4]:
+            if isinstance(entry, dict) and entry.get("title"):
+                entry_titles.append(str(entry["title"])[:80])
+            elif isinstance(entry, str) and entry.strip():
+                entry_titles.append(entry.strip()[:80])
+        canonical_title = role_by_lower[role_key]
+        doc = f"{canonical_title}. Skills: {', '.join(skills_list)}. {' '.join(entry_titles)}".strip()
+        texts.append(doc)
+        labels.append(canonical_title)
+        weights.append(1.5)
+        sources["resume_analyses"] += 1
+
     # Add structured domain prototypes for each canonical role in DB
     for role_title, prototypes in _DOMAIN_STACK_PROTOTYPES.items():
         if role_title not in role_titles:
@@ -298,57 +467,70 @@ def train_and_save_role_classifier(
     from sklearn.metrics import accuracy_score, f1_score
     from sklearn.model_selection import StratifiedKFold
 
-    texts, labels, weights, sources = build_training_dataset()
-    if len(set(labels)) < 2:
-        raise ValueError(
-            "Need at least 2 distinct CareerRole classes in the database to train."
-        )
-
-    pipeline = _build_sklearn_pipeline()
-    pipeline.fit(texts, labels, clf__sample_weight=weights)
-
-    # Stratified K-Fold CV quality check
-    class_counts = Counter(labels)
-    min_count = min(class_counts.values())
-    cv_accuracy = None
-    cv_macro_f1 = None
-    if min_count >= 2:
-        n_splits = min(5, min_count)
-        skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
-        oof_preds: list[str] = [""] * len(labels)
-        for train_idx, val_idx in skf.split(texts, labels):
-            fold_pipe = _build_sklearn_pipeline()
-            fold_pipe.fit(
-                [texts[i] for i in train_idx],
-                [labels[i] for i in train_idx],
-                clf__sample_weight=[weights[i] for i in train_idx],
+    with _TRAIN_LOCK:
+        texts, labels, weights, sources = build_training_dataset()
+        if len(set(labels)) < 2:
+            raise ValueError(
+                "Need at least 2 distinct CareerRole classes in the database to train."
             )
-            preds = fold_pipe.predict([texts[i] for i in val_idx])
-            for pos, pred in zip(val_idx, preds):
-                oof_preds[pos] = str(pred)
-        cv_accuracy = round(float(accuracy_score(labels, oof_preds)), 4)
-        cv_macro_f1 = round(float(f1_score(labels, oof_preds, average="macro")), 4)
 
-    target_path = Path(output_path) if output_path else MODEL_ARTIFACT_PATH
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    bundle = {
-        "pipeline": pipeline,
-        "classes": [str(c) for c in pipeline.classes_],
-        "metadata": {
-            "total_samples": len(texts),
-            "class_counts": dict(class_counts),
-            "sources": sources,
-            "cv_accuracy": cv_accuracy,
-            "cv_macro_f1": cv_macro_f1,
-        },
-    }
-    joblib.dump(bundle, target_path, compress=3)
-    if target_path == MODEL_ARTIFACT_PATH:
-        clear_role_classifier_cache()
-    return {
-        "path": str(target_path),
-        **bundle["metadata"],
-    }
+        pipeline = _build_sklearn_pipeline()
+        pipeline.fit(texts, labels, clf__sample_weight=weights)
+
+        # Stratified K-Fold CV quality check
+        class_counts = Counter(labels)
+        min_count = min(class_counts.values())
+        cv_accuracy = None
+        cv_macro_f1 = None
+        if min_count >= 2:
+            n_splits = min(5, min_count)
+            skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+            oof_preds: list[str] = [""] * len(labels)
+            for train_idx, val_idx in skf.split(texts, labels):
+                fold_pipe = _build_sklearn_pipeline()
+                fold_pipe.fit(
+                    [texts[i] for i in train_idx],
+                    [labels[i] for i in train_idx],
+                    clf__sample_weight=[weights[i] for i in train_idx],
+                )
+                preds = fold_pipe.predict([texts[i] for i in val_idx])
+                for pos, pred in zip(val_idx, preds):
+                    oof_preds[pos] = str(pred)
+            cv_accuracy = round(float(accuracy_score(labels, oof_preds)), 4)
+            cv_macro_f1 = round(float(f1_score(labels, oof_preds, average="macro")), 4)
+
+        target_path = Path(output_path) if output_path else MODEL_ARTIFACT_PATH
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        bundle = {
+            "pipeline": pipeline,
+            "classes": [str(c) for c in pipeline.classes_],
+            "metadata": {
+                "total_samples": len(texts),
+                "class_counts": dict(class_counts),
+                "sources": sources,
+                "cv_accuracy": cv_accuracy,
+                "cv_macro_f1": cv_macro_f1,
+            },
+        }
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=target_path.parent, suffix=".joblib", delete=False
+            ) as tmp_file:
+                tmp_path = tmp_file.name
+            joblib.dump(bundle, tmp_path, compress=3)
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+        if target_path == MODEL_ARTIFACT_PATH:
+            clear_role_classifier_cache()
+        return {
+            "path": str(target_path),
+            **bundle["metadata"],
+        }
 
 
 def get_role_classifier() -> dict[str, Any] | None:

@@ -4,7 +4,7 @@ import logging
 import re
 
 from ..local_nlp_trainer import predict_role_probabilities
-from ..models import CareerRole, CourseRecommendation, InterviewQuestion, RoleSkill
+from ..models import CareerRole, CourseRecommendation, InterviewQuestion
 from . import models as _nlp_models
 from .constants import (
     _BULLET_PREFIX_RE,
@@ -16,6 +16,11 @@ from .constants import (
     _INSTITUTION_LINE_RE,
     _NOISE_ENTRY_LINE_RE,
     _NON_NAME_WORDS,
+    _ROLE_BLOCKED_WORDS,
+    _ROLE_NOUN_WORDS,
+    _ROLE_PREFIX_NOISE,
+    _ROLE_PRESERVE_CASE_TOKENS,
+    _ROLE_TITLE_ALIASES,
     _SECONDARY_EDU_RE,
     _SECTION_ALIASES,
     _SIDEBAR_CONTACT_RE,
@@ -30,6 +35,90 @@ from .normalization import (
 from .sections import _parse_sections_impl
 
 logger = logging.getLogger(__name__)
+
+
+def _format_role_title(words: list[str]) -> str:
+    formatted: list[str] = []
+    for word in words:
+        lower = word.lower()
+        if lower in _ROLE_PRESERVE_CASE_TOKENS:
+            formatted.append(_ROLE_PRESERVE_CASE_TOKENS[lower])
+        elif "/" in word:
+            formatted.append(
+                "/".join(
+                    _ROLE_PRESERVE_CASE_TOKENS.get(p.lower(), p.capitalize())
+                    for p in word.split("/")
+                )
+            )
+        else:
+            formatted.append(word.capitalize())
+    return " ".join(formatted)
+
+
+def normalize_discovered_role(
+    raw_title: str, existing_titles: list[str] | set[str] | None = None
+) -> str | None:
+    """Validate and normalize a candidate career role title from a resume or LLM."""
+    if not raw_title or not isinstance(raw_title, str):
+        return None
+
+    clean = re.sub(r"[\r\n\t]+", " ", raw_title)
+    clean = re.sub(
+        r"^\s*(?:seeking\s+(?:a|an)\s+|target\s+role\s*[:\-]\s*)",
+        "",
+        clean,
+        flags=re.IGNORECASE,
+    )
+    clean = re.sub(
+        r"\s+(?:role|position|opportunity)\s*$", "", clean, flags=re.IGNORECASE
+    )
+    clean = re.sub(r"\s+", " ", clean).strip(" |,;:()[]{}\"'•●-–—")
+    if not (5 <= len(clean) <= 60):
+        return None
+    if re.search(r"[@\d]|https?://|www\.|\.com\b", clean, re.IGNORECASE):
+        return None
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9/+#&.\-\s]*", clean):
+        return None
+
+    # Strip leading seniority/fluff prefixes while keeping meaningful domain words
+    words = [w.strip(".,") for w in clean.split() if w.strip(".,")]
+    while words and words[0].lower().rstrip(".") in _ROLE_PREFIX_NOISE:
+        words.pop(0)
+    while (
+        words
+        and words[-1].lower().rstrip(".") in {"intern", "trainee", "fresher"}
+        and len(words) > 2
+    ):
+        words.pop()
+    if not (1 <= len(words) <= 5):
+        return None
+
+    lower_tokens = {
+        part for w in words for part in re.split(r"[/\-&]", w.lower()) if part
+    }
+    if lower_tokens & _ROLE_BLOCKED_WORDS:
+        return None
+    if not (lower_tokens & _ROLE_NOUN_WORDS):
+        return None
+    if len(words) == 1 and words[0].lower() not in {"sdet"}:
+        return None
+
+    collapsed = re.sub(r"\s+", " ", " ".join(words)).strip()
+    alias_key = re.sub(
+        r"\s+", " ", collapsed.casefold().replace("–", "-").replace("—", "-")
+    )
+    candidate = _ROLE_TITLE_ALIASES.get(alias_key) or _format_role_title(words)
+
+    if existing_titles:
+        existing_map = {
+            re.sub(r"[\s\-_/]+", "", t.casefold()): t
+            for t in existing_titles
+            if isinstance(t, str) and t.strip()
+        }
+        cand_key = re.sub(r"[\s\-_/]+", "", candidate.casefold())
+        if cand_key in existing_map:
+            return existing_map[cand_key]
+    return candidate
 
 
 class LocalNLPResumeParser:
@@ -193,6 +282,74 @@ class LocalNLPResumeParser:
 
         return "Student"
 
+    def extract_explicit_role(
+        self, existing_titles: list[str] | set[str] | None = None
+    ) -> str | None:
+        """Detect a candidate's stated job title from header, LinkedIn, sidebar, or summary."""
+        if existing_titles is None:
+            existing_titles = list(CareerRole.objects.values_list("title", flat=True))
+
+        candidate_name = self.extract_name().casefold()
+        raw_candidates: list[str] = []
+
+        # 1. Top header lines before the first section heading
+        for line in self.lines[:10]:
+            heading_check = re.sub(r"[:\-\s]+$", "", line).strip().lower()
+            if heading_check in _SECTION_ALIASES:
+                break
+            if candidate_name and line.strip().casefold() == candidate_name:
+                continue
+            for segment in re.split(r"\s*[|•·]\s*|\s+[—–]\s+|\s+-\s+", line):
+                seg = segment.strip()
+                if seg and seg.casefold() != candidate_name:
+                    raw_candidates.append(seg)
+
+        # 2. LinkedIn format: role appears right after name before Summary/Experience
+        first_heading = (
+            re.sub(r"[:\-\s]+$", "", self.lines[0]).strip().lower()
+            if self.lines
+            else ""
+        )
+        if first_heading in {"contact", "top skills", "certifications"}:
+            for idx, line in enumerate(self.lines[:40]):
+                if candidate_name and candidate_name in line.casefold():
+                    for next_line in self.lines[idx + 1 : idx + 3]:
+                        for segment in re.split(r"\s*[|•·]\s*", next_line):
+                            if segment.strip():
+                                raw_candidates.append(segment.strip())
+                    break
+
+        # 3. Two-column bottom-sidebar format: role sits right under name above contact lines
+        tail_lines = self.lines[-14:] if len(self.lines) > 10 else self.lines
+        sidebar_idx = next(
+            (i for i, ln in enumerate(tail_lines) if _SIDEBAR_CONTACT_RE.match(ln)),
+            None,
+        )
+        if sidebar_idx is not None:
+            for line in tail_lines[max(0, sidebar_idx - 3) : sidebar_idx]:
+                if candidate_name and line.strip().casefold() == candidate_name:
+                    continue
+                for segment in re.split(r"\s*[|•·]\s*", line):
+                    if segment.strip():
+                        raw_candidates.append(segment.strip())
+
+        # 4. Summary/Objective explicit "seeking a <Role> role/position"
+        summary_text = " ".join(self.sections.get("summary", [])[:3])
+        if summary_text:
+            m = re.search(
+                r"\b(?:seeking|targeting|applying\s+for|aspiring)\s+(?:a|an)?\s*([A-Za-z][A-Za-z0-9/+#&.\-\s]{4,45}?)\s+(?:role|position|opportunity)\b",
+                summary_text,
+                re.IGNORECASE,
+            )
+            if m:
+                raw_candidates.append(m.group(1).strip())
+
+        for raw in raw_candidates:
+            normalized = normalize_discovered_role(raw, existing_titles=existing_titles)
+            if normalized:
+                return normalized
+        return None
+
     def extract_skills(self) -> list[str]:
         found_by_key: dict[str, str] = {}
 
@@ -276,7 +433,11 @@ class LocalNLPResumeParser:
 
     def determine_roles(self, skills: list[str]) -> list[str]:
         roles = list(CareerRole.objects.prefetch_related("skills").all())
+        role_titles = [r.title for r in roles]
+        explicit_role = self.extract_explicit_role(existing_titles=role_titles)
         if not roles:
+            if explicit_role:
+                return [explicit_role, "Software Engineer", "Data Analyst"]
             return ["Software Engineer", "Data Analyst"]
 
         normalized_skills = {_canonicalize_skill(s).casefold() for s in skills if s}
@@ -290,6 +451,10 @@ class LocalNLPResumeParser:
 
         scored_roles: list[tuple[float, str]] = []
         max_overlap_ratio = 0.0
+        explicit_key = (
+            re.sub(r"[\s\-_/]+", "", explicit_role.casefold()) if explicit_role else ""
+        )
+        matched_existing_explicit = False
 
         for role in roles:
             role_skills = [
@@ -330,12 +495,21 @@ class LocalNLPResumeParser:
             domain_hits = len(normalized_skills & domain_set)
             domain_ratio = min(1.0, domain_hits / 6.0) if domain_set else 0.0
 
+            explicit_boost = 0.0
+            if (
+                explicit_key
+                and re.sub(r"[\s\-_/]+", "", role.title.casefold()) == explicit_key
+            ):
+                explicit_boost = 0.35
+                matched_existing_explicit = True
+
             ml_prob = ml_probs.get(role.title, 0.0)
             combined = (
                 (overlap_ratio * 0.36)
                 + (ml_prob * 0.42)
                 + (domain_ratio * 0.14)
                 + (kw_hit * 0.14)
+                + explicit_boost
             )
             scored_roles.append((combined, role.title))
 
@@ -372,7 +546,13 @@ class LocalNLPResumeParser:
             or any(score > 0.08 for score, _ in scored_roles)
         ):
             scored_roles.sort(key=lambda item: (-item[0], item[1].casefold()))
-            return [title for _, title in scored_roles[:5]]
+            ranked = [title for _, title in scored_roles[:5]]
+            if explicit_role and not matched_existing_explicit:
+                return [
+                    explicit_role,
+                    *[t for t in ranked if t.casefold() != explicit_role.casefold()],
+                ][:5]
+            return ranked
 
         # Last-resort zero-shot fallback only when no skill/ML/semantic signal matched
         candidate_labels = [r.title for r in roles]
@@ -382,10 +562,14 @@ class LocalNLPResumeParser:
                 result = classifier(self.text[:2000], candidate_labels)
                 top_roles = result.get("labels", [])[:5]
                 if top_roles:
+                    if explicit_role and not matched_existing_explicit:
+                        return [explicit_role, *top_roles][:5]
                     return top_roles
             except Exception as e:  # noqa: BLE001
                 logger.warning("Zero-shot role classification error: %s", e)
 
+        if explicit_role and not matched_existing_explicit:
+            return [explicit_role, *candidate_labels][:5]
         return candidate_labels[:5]
 
     def find_gaps_and_courses(self, top_role: str, current_skills: list[str]):
@@ -396,14 +580,7 @@ class LocalNLPResumeParser:
                 for name in role_obj.skills.values_list("skill_name", flat=True)
             ]
         except CareerRole.DoesNotExist:
-            required = [
-                _canonicalize_skill(name)
-                for name in RoleSkill.objects.values_list("skill_name", flat=True)
-                .distinct()
-                .order_by("skill_name")[:10]
-            ]
-            if not required:
-                required = ["Communication", "Problem Solving"]
+            required = ["Communication", "Problem Solving", "Git", "Testing"]
 
         current = [
             _canonicalize_skill(skill)
