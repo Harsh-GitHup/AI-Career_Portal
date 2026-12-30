@@ -38,6 +38,70 @@
     ]
   },
   {
+    "target_role": "Frontend Developer",
+    "mandatory_skills": [
+      "HTML5",
+      "CSS3",
+      "JavaScript",
+      "TypeScript",
+      "React",
+      "Git"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "React",
+        "course_name": "Meta Front-End Developer Professional Certificate",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=Meta+Front-End+Developer+Professional+Certificate"
+      },
+      {
+        "skill_name": "TypeScript",
+        "course_name": "Understanding TypeScript",
+        "provider": "Udemy",
+        "url": "https://www.udemy.com/courses/search/?q=Understanding+TypeScript"
+      }
+    ],
+    "interview_questions": [
+      "How do you optimize rendering performance in a React application?",
+      "Explain semantic HTML and why accessibility matters for frontend apps.",
+      "What is the difference between CSS Flexbox and CSS Grid?",
+      "How does TypeScript improve maintainability in large frontend codebases?",
+      "Describe how you handle responsive layouts and cross-browser compatibility."
+    ]
+  },
+  {
+    "target_role": "Backend Developer",
+    "mandatory_skills": [
+      "Python",
+      "Django",
+      "SQL",
+      "REST APIs",
+      "Docker",
+      "Git"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "REST APIs",
+        "course_name": "APIs and Microservices Development",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=APIs+and+Microservices+Development"
+      },
+      {
+        "skill_name": "SQL",
+        "course_name": "Database Management System",
+        "provider": "NPTEL / Swayam",
+        "url": "https://swayam.gov.in/explorer?searchText=Database+Management+System"
+      }
+    ],
+    "interview_questions": [
+      "How do you design idempotent and versioned REST API endpoints?",
+      "Explain database indexing and how you diagnose slow SQL queries.",
+      "How do authentication and authorization differ in backend services?",
+      "What strategies do you use for caching and background job processing?",
+      "How do you handle schema migrations safely in production?"
+    ]
+  },
+  {
     "target_role": "Data Scientist / ML Engineer",
     "mandatory_skills": [
       "Python",
@@ -61,6 +125,166 @@
       "What is the difference between supervised and unsupervised learning?",
       "Describe a time you used machine learning to solve a real problem.",
       "How do you evaluate a model's performance?"
+    ]
+  },
+  {
+    "target_role": "Data Analyst",
+    "mandatory_skills": [
+      "SQL",
+      "Python",
+      "Excel",
+      "Power BI",
+      "Tableau",
+      "Statistics"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Power BI",
+        "course_name": "Microsoft Power BI Data Analyst",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=Microsoft+Power+BI+Data+Analyst"
+      },
+      {
+        "skill_name": "Tableau",
+        "course_name": "Data Visualization with Tableau",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=Data+Visualization+with+Tableau"
+      }
+    ],
+    "interview_questions": [
+      "How do you clean and validate messy datasets before analysis?",
+      "Explain the difference between INNER JOIN, LEFT JOIN, and window functions in SQL.",
+      "How do you choose the right chart type when building an executive dashboard?",
+      "Describe a business decision influenced by an insight you uncovered.",
+      "How do you handle outliers and explain statistical significance to non-technical stakeholders?"
+    ]
+  },
+  {
+    "target_role": "DevOps / Cloud Engineer",
+    "mandatory_skills": [
+      "Linux",
+      "Docker",
+      "Kubernetes",
+      "CI/CD",
+      "AWS",
+      "Git"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Docker",
+        "course_name": "Docker and Kubernetes Complete Guide",
+        "provider": "Udemy",
+        "url": "https://www.udemy.com/courses/search/?q=Docker+and+Kubernetes+Complete+Guide"
+      },
+      {
+        "skill_name": "AWS",
+        "course_name": "Cloud Computing",
+        "provider": "NPTEL / Swayam",
+        "url": "https://swayam.gov.in/explorer?searchText=Cloud+Computing"
+      }
+    ],
+    "interview_questions": [
+      "Explain the stages of a production CI/CD pipeline and rollback strategy.",
+      "How do Docker containers differ from virtual machines?",
+      "How do you manage secrets and least-privilege IAM roles in the cloud?",
+      "Describe how Kubernetes handles scaling, health checks, and restarts.",
+      "What monitoring and alerting metrics do you prioritize for reliability?"
+    ]
+  },
+  {
+    "target_role": "Mobile App Developer",
+    "mandatory_skills": [
+      "Flutter",
+      "Dart",
+      "React Native",
+      "Kotlin",
+      "REST APIs",
+      "Git"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Flutter",
+        "course_name": "Flutter & Dart - The Complete Guide",
+        "provider": "Udemy",
+        "url": "https://www.udemy.com/courses/search/?q=Flutter+and+Dart+Complete+Guide"
+      },
+      {
+        "skill_name": "React Native",
+        "course_name": "Meta React Native Specialization",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=Meta+React+Native+Specialization"
+      }
+    ],
+    "interview_questions": [
+      "How do you choose between native and cross-platform mobile frameworks?",
+      "Explain state management and lifecycle handling in mobile applications.",
+      "How do you optimize list scrolling, startup time, and battery usage?",
+      "Describe how you handle offline caching and intermittent network failures.",
+      "How do you debug and release builds for Android and iOS app stores?"
+    ]
+  },
+  {
+    "target_role": "QA / Test Engineer",
+    "mandatory_skills": [
+      "Selenium",
+      "Playwright",
+      "Pytest",
+      "Postman",
+      "CI/CD",
+      "Git"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Selenium",
+        "course_name": "Software Testing",
+        "provider": "NPTEL / Swayam",
+        "url": "https://swayam.gov.in/explorer?searchText=Software+Testing"
+      },
+      {
+        "skill_name": "Playwright",
+        "course_name": "End-to-End Testing with Playwright",
+        "provider": "Udemy",
+        "url": "https://www.udemy.com/courses/search/?q=End-to-End+Testing+with+Playwright"
+      }
+    ],
+    "interview_questions": [
+      "How do you balance unit, integration, and end-to-end tests in a suite?",
+      "How do you diagnose and eliminate flaky browser automation tests?",
+      "Explain how you design regression tests for a critical API workflow.",
+      "Describe how you integrate automated tests into a CI/CD pipeline.",
+      "How do you document and prioritize severity when reporting bugs?"
+    ]
+  },
+  {
+    "target_role": "Cybersecurity Analyst",
+    "mandatory_skills": [
+      "Linux",
+      "Network Security",
+      "SIEM",
+      "OWASP",
+      "Penetration Testing",
+      "Python"
+    ],
+    "recommended_courses": [
+      {
+        "skill_name": "Network Security",
+        "course_name": "Google Cybersecurity Professional Certificate",
+        "provider": "Coursera",
+        "url": "https://www.coursera.org/search?query=Google+Cybersecurity+Professional+Certificate"
+      },
+      {
+        "skill_name": "OWASP",
+        "course_name": "Introduction to Cyber Security",
+        "provider": "NPTEL / Swayam",
+        "url": "https://swayam.gov.in/explorer?searchText=Introduction+to+Cyber+Security"
+      }
+    ],
+    "interview_questions": [
+      "Walk through the OWASP Top 10 and how you mitigate XSS and SQL injection.",
+      "How do you triage and investigate alerts in a SIEM platform?",
+      "Explain the difference between authentication, authorization, and encryption.",
+      "Describe the steps you take during incident response and containment.",
+      "How do you conduct a scoped vulnerability assessment or penetration test?"
     ]
   },
   {
