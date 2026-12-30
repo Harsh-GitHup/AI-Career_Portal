@@ -169,6 +169,9 @@ MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 SERVE_MEDIA = _env_bool("SERVE_MEDIA", default=DEBUG)
 ENABLE_HEAVY_LOCAL_NLP = _env_bool("ENABLE_HEAVY_LOCAL_NLP", default=False)
+AUTO_RETRAIN_ON_NEW_ROLE = _env_bool(
+    "AUTO_RETRAIN_ON_NEW_ROLE", default=not _IS_TESTING
+)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Celery & Broker Settings (supports Upstash REDIS_URL fallback with TLS rediss://)

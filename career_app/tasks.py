@@ -100,3 +100,22 @@ def nightly_refresh_all_profiles():
         "Nightly refresh: queued %d role scraping jobs.",
         queued_count,
     )
+
+
+@shared_task(bind=True, max_retries=2)
+def retrain_role_classifier_task(self):
+    """Retrain the local scikit-learn role classifier from updated DB records."""
+    from .local_nlp_trainer import train_and_save_role_classifier
+
+    try:
+        summary = train_and_save_role_classifier()
+        logger.info(
+            "Retrained role classifier: %d samples across %d classes (CV acc=%s).",
+            summary["total_samples"],
+            len(summary["class_counts"]),
+            summary["cv_accuracy"],
+        )
+        return summary
+    except Exception as exc:
+        logger.exception("Failed to retrain local role classifier.")
+        raise self.retry(exc=exc, countdown=60)
