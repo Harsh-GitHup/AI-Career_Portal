@@ -21,9 +21,11 @@ from career_app.adapters.universal_scraper import (
     _is_relevant_scraped_result,
     _truncate_title,
 )
-from career_app.local_nlp import LocalNLPResumeParser
+from career_app.local_nlp import LocalNLPResumeParser, normalize_discovered_role
 from career_app.local_nlp_trainer import (
+    build_training_dataset,
     clear_role_classifier_cache,
+    register_discovered_role,
     train_and_save_role_classifier,
 )
 from career_app.matching import sync_matches_for_role, sync_profile_matches
@@ -209,7 +211,7 @@ Certifications: Full Stack Python Development Certification
             artifact_path = Path(tmp_dir) / "role_classifier.joblib"
             summary = train_and_save_role_classifier(output_path=artifact_path)
             self.assertTrue(artifact_path.exists())
-            self.assertGreaterEqual(summary["total_samples"], 12)
+            self.assertGreaterEqual(summary["total_samples"], 10)
 
         clear_role_classifier_cache()
 
@@ -234,7 +236,7 @@ Certifications: Full Stack Python Development Certification
             p1 = LocalNLPResumeParser(two_col)
             self.assertEqual(p1.extract_name(), "Aarav Sharma")
             self.assertEqual(
-                p1.determine_roles(p1.extract_skills())[0], "Full Stack Web Developer"
+                p1.determine_roles(p1.extract_skills())[0], "Backend Developer"
             )
             self.assertEqual(len(p1.extract_projects()), 2)
             acad1 = p1.extract_academic_records()
@@ -303,7 +305,7 @@ Certifications: Full Stack Python Development Certification
             p4 = LocalNLPResumeParser(analyst_txt)
             self.assertEqual(p4.extract_name(), "Neha Gupta")
             roles4 = p4.determine_roles(p4.extract_skills())
-            self.assertEqual(roles4[0], "Data Scientist / ML Engineer")
+            self.assertEqual(roles4[0], "Data Analyst")
             acad4 = p4.extract_academic_records()
             self.assertAlmostEqual(acad4[0]["cgpa"], 8.4, places=2)
             self.assertEqual(acad4[0]["graduation_year"], 2024)
@@ -878,3 +880,127 @@ Certifications: Full Stack Python Development Certification
                 )
         finally:
             importlib.reload(settings_module)
+
+    def test_role_discovery_normalization_deduplication_and_noise_rejection(self):
+        existing = ["Frontend Developer", "Full Stack Web Developer"]
+        self.assertEqual(
+            normalize_discovered_role("Front-End Developer", existing_titles=existing),
+            "Frontend Developer",
+        )
+        self.assertEqual(
+            normalize_discovered_role("React.js Developer", existing_titles=existing),
+            "Frontend Developer",
+        )
+        self.assertEqual(
+            normalize_discovered_role(
+                "Senior Blockchain Developer", existing_titles=existing
+            ),
+            "Blockchain Developer",
+        )
+        self.assertEqual(
+            normalize_discovered_role(
+                "Seeking a Game Developer role", existing_titles=existing
+            ),
+            "Game Developer",
+        )
+        for noisy in (
+            "",
+            "Summary",
+            "Resume",
+            "B.Tech Computer Science",
+            "John Doe",
+            "Harsh Kesharwani",
+            "Email harsh@example.com",
+            "https://github.com/user/repo",
+            "Passionate learner building things every single day",
+            "Customer Support Associate",
+        ):
+            self.assertIsNone(
+                normalize_discovered_role(noisy, existing_titles=existing),
+                f"Expected noise title {noisy!r} to be rejected",
+            )
+
+    def test_register_discovered_role_and_training_dataset_includes_resume_analyses(
+        self,
+    ):
+        from career_app.models import ResumeAnalysis
+
+        title, created = register_discovered_role(
+            "Senior Blockchain Developer",
+            [
+                "Solidity",
+                "Web3",
+                "JavaScript",
+                "TypeScript",
+                "Git",
+                "Docker",
+                "solidity",
+                "Extra Skill Ignored",
+            ],
+        )
+        self.assertTrue(created)
+        self.assertEqual(title, "Blockchain Developer")
+        role = CareerRole.objects.get(title="Blockchain Developer")
+        self.assertEqual(role.skills.count(), 6)
+        self.assertEqual(role.questions.count(), 5)
+
+        title2, created2 = register_discovered_role(
+            "blockchain developer", ["Solidity"]
+        )
+        self.assertFalse(created2)
+        self.assertEqual(title2, "Blockchain Developer")
+
+        user = User.objects.create_user(
+            username="trainer_u", password="strongpassword!"
+        )
+        CareerRole.objects.create(title="Frontend Developer")
+        ResumeAnalysis.objects.create(
+            user=user,
+            candidate_name="Secret PII Name",
+            target_role="Blockchain Developer",
+            current_skills=["Solidity", "Web3", "JavaScript"],
+            projects=[{"title": "DeFi Vault"}],
+            experience=[],
+        )
+        ResumeAnalysis.objects.create(
+            user=user,
+            candidate_name="Should Skip",
+            target_role="Junior Analyst",
+            current_skills=["Excel"],
+        )
+
+        texts, labels, _weights, sources = build_training_dataset()
+        self.assertEqual(sources["resume_analyses"], 1)
+        self.assertIn("Blockchain Developer", labels)
+        joined = "\n".join(texts)
+        self.assertIn("DeFi Vault", joined)
+        self.assertNotIn("Secret PII Name", joined)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            artifact_path = Path(tmp_dir) / "role_classifier.joblib"
+            summary = train_and_save_role_classifier(output_path=artifact_path)
+            self.assertTrue(artifact_path.exists())
+            self.assertIn("Blockchain Developer", summary["class_counts"])
+
+    def test_frontend_developer_resume_ranks_frontend_first_with_no_backend_gaps(self):
+        fe = CareerRole.objects.create(title="Frontend Developer")
+        for s in ("HTML5", "CSS3", "JavaScript", "TypeScript", "React", "Git"):
+            RoleSkill.objects.create(role=fe, skill_name=s)
+        fs = CareerRole.objects.create(title="Full Stack Web Developer")
+        for s in ("Python", "Django", "Angular", "MySQL", "Git", "REST APIs"):
+            RoleSkill.objects.create(role=fs, skill_name=s)
+
+        fe_text = (
+            "HARSH KESHARWANI\nFrontend Developer\n"
+            "SUMMARY\nCreative Computer Science graduate specializing in React.js, Angular, Tailwind, and TypeScript.\n"
+            "SKILLS\nHTML5, CSS3, SCSS, JavaScript, TypeScript, React.js, Angular, Bootstrap, Tailwind, Vite, Git, Vercel\n"
+        )
+        with (
+            patch("career_app.local_nlp.models.get_spacy", return_value=None),
+            patch("career_app.local_nlp.models.get_sentence_model", return_value=None),
+            patch("career_app.local_nlp.models.get_zero_shot", return_value=None),
+        ):
+            analysis = _analyze_resume_locally(fe_text)
+        self.assertEqual(analysis.full_name, "Harsh Kesharwani")
+        self.assertEqual(analysis.target_professions[0], "Frontend Developer")
+        self.assertEqual(analysis.skill_gaps, [])

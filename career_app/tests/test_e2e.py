@@ -56,7 +56,7 @@ class EndToEndTests(BaseCareerAppTestCase):
         self.assertEqual(response.data["full_name"], "Jane Doe")
         self.assertEqual(response.data["candidate_name"], "Jane Doe")
         self.assertTrue(response.data["persisted"])
-        self.assertEqual(response.data["target_role"], "Data Scientist")
+        self.assertEqual(response.data["target_role"], "Data Scientist / ML Engineer")
         self.assertEqual(response.data["bio"], "Data-focused software professional.")
         self.assertEqual(response.data["extracted_skills"], ["Python"])
         self.assertEqual(response.data["current_skills"], ["Python"])

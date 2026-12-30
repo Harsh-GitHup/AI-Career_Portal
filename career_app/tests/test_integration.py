@@ -478,6 +478,12 @@ class IntegrationTests(BaseCareerAppTestCase):
         self.assertEqual(res.data["full_name"], "Alice Existing")
         self.profile.refresh_from_db()
         self.assertEqual(self.profile.full_name, "Alice Existing")
+        me_res = self.client.get("/api/auth/me/")
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(me_res.data["profile"]["full_name"], "Alice Existing")
+        self.assertEqual(
+            me_res.data["profile"]["latest_candidate_name"], "Parsed Resume Name"
+        )
         self.assertEqual(
             self.profile.interview_feedbacks,
             {
@@ -535,3 +541,87 @@ class IntegrationTests(BaseCareerAppTestCase):
         self.assertEqual(res.data["full_name"], "Student")
         self.profile.refresh_from_db()
         self.assertEqual(self.profile.full_name, "Student")
+
+    @override_settings(AUTO_RETRAIN_ON_NEW_ROLE=True)
+    @patch("career_app.views.resumes.retrain_role_classifier_task.delay")
+    @patch("career_app.tasks.run_universal_scraper.delay")
+    @patch("career_app.views.resumes.analyze_resume")
+    def test_authenticated_upload_discovers_new_role_and_queues_retrain(
+        self, mock_analyze, _mock_scraper, mock_retrain
+    ):
+        from career_app.models import CareerRole
+
+        class MockAnalysis:
+            full_name = "Satoshi Builder"
+            target_professions = ["Senior Blockchain Developer"]
+            extracted_skills = ["Solidity", "Web3", "JavaScript", "Git"]
+            skill_gaps = []
+            recommended_courses = []
+            resume_improvements = []
+            interview_questions = []
+            summary = "Smart contract engineer"
+            projects = []
+            experience = []
+            academic_records = []
+
+        mock_analyze.return_value = MockAnalysis()
+        self.client.force_authenticate(user=self.user)
+        pdf = SimpleUploadedFile(
+            "blockchain.pdf", b"%PDF-1.4\ncontent", content_type="application/pdf"
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp_media,
+            override_settings(MEDIA_ROOT=tmp_media),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            res = self.client.post(
+                "/api/upload-resume/", {"resume": pdf}, format="multipart"
+            )
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["target_role"], "Blockchain Developer")
+        role = CareerRole.objects.get(title="Blockchain Developer")
+        self.assertEqual(role.skills.count(), 4)
+        self.assertEqual(role.questions.count(), 5)
+        mock_retrain.assert_called_once()
+
+        paths_res = self.client.get("/api/career-paths/")
+        self.assertEqual(paths_res.status_code, status.HTTP_200_OK)
+        self.assertIn(
+            "Blockchain Developer", [item["title"] for item in paths_res.data]
+        )
+
+    @override_settings(AUTO_RETRAIN_ON_NEW_ROLE=True)
+    @patch("career_app.views.resumes.retrain_role_classifier_task.delay")
+    @patch("career_app.views.resumes.analyze_resume")
+    def test_guest_upload_does_not_persist_new_role_or_retrain(
+        self, mock_analyze, mock_retrain
+    ):
+        from career_app.models import CareerRole
+
+        class MockAnalysis:
+            full_name = "Guest Quantum"
+            target_professions = ["Quantum Computing Engineer"]
+            extracted_skills = ["Python"]
+            skill_gaps = []
+            recommended_courses = []
+            resume_improvements = []
+            interview_questions = []
+            summary = "Quantum research"
+            projects = []
+            experience = []
+            academic_records = []
+
+        mock_analyze.return_value = MockAnalysis()
+        pdf = SimpleUploadedFile(
+            "quantum.pdf", b"%PDF-1.4\ncontent", content_type="application/pdf"
+        )
+        res = self.client.post(
+            "/api/upload-resume/", {"resume": pdf}, format="multipart"
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertFalse(res.data["persisted"])
+        self.assertFalse(
+            CareerRole.objects.filter(title="Quantum Computing Engineer").exists()
+        )
+        mock_retrain.assert_not_called()
