@@ -643,3 +643,32 @@ class SecurityTests(BaseCareerAppTestCase):
             {"fileKeys": ["ut_key_1.pdf"], "keyType": "fileKey"},
         )
         delete_resp.raise_for_status.assert_called_once()
+
+    def test_insecure_dev_falls_back_from_samesite_none_to_lax(self):
+        import importlib
+        import os
+        import sys
+
+        import core_project.settings as settings_module
+
+        try:
+            with (
+                patch("dotenv.load_dotenv"),
+                patch.dict(
+                    os.environ,
+                    {
+                        "DEBUG": "True",
+                        "SESSION_COOKIE_SAMESITE": "None",
+                        "CSRF_COOKIE_SAMESITE": "None",
+                    },
+                    clear=False,
+                ),
+                patch.object(sys, "argv", ["manage.py", "runserver"]),
+            ):
+                reloaded = importlib.reload(settings_module)
+                self.assertFalse(reloaded.SESSION_COOKIE_SECURE)
+                self.assertFalse(reloaded.CSRF_COOKIE_SECURE)
+                self.assertEqual(reloaded.SESSION_COOKIE_SAMESITE, "Lax")
+                self.assertEqual(reloaded.CSRF_COOKIE_SAMESITE, "Lax")
+        finally:
+            importlib.reload(settings_module)

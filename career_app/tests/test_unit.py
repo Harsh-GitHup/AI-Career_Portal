@@ -774,3 +774,52 @@ Certifications: Full Stack Python Development Certification
         mock_get.assert_not_called()
         self.assertEqual(len(logs.output), 1)
         self.assertIn("TimeoutError", logs.output[0])
+
+    def test_redis_prefix_applies_to_cache_and_celery_broker(self):
+        import importlib
+        import os
+        import sys
+
+        import core_project.settings as settings_module
+
+        try:
+            with (
+                patch("dotenv.load_dotenv"),
+                patch.dict(
+                    os.environ,
+                    {
+                        "DEBUG": "True",
+                        "REDIS_URL": "redis://127.0.0.1:6379/0",
+                        "REDIS_PREFIX": "django:",
+                    },
+                    clear=False,
+                ),
+                patch.object(sys, "argv", ["manage.py", "runserver"]),
+            ):
+                reloaded = importlib.reload(settings_module)
+                self.assertEqual(reloaded.CACHES["default"]["KEY_PREFIX"], "django")
+                self.assertEqual(
+                    reloaded.CELERY_BROKER_TRANSPORT_OPTIONS["global_keyprefix"],
+                    "django:",
+                )
+
+            with (
+                patch("dotenv.load_dotenv"),
+                patch.dict(
+                    os.environ,
+                    {
+                        "DEBUG": "True",
+                        "REDIS_URL": "redis://127.0.0.1:6379/0",
+                        "REDIS_PREFIX": "  ",
+                    },
+                    clear=False,
+                ),
+                patch.object(sys, "argv", ["manage.py", "runserver"]),
+            ):
+                reloaded = importlib.reload(settings_module)
+                self.assertEqual(reloaded.CACHES["default"]["KEY_PREFIX"], "")
+                self.assertNotIn(
+                    "global_keyprefix", reloaded.CELERY_BROKER_TRANSPORT_OPTIONS
+                )
+        finally:
+            importlib.reload(settings_module)

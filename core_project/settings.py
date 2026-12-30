@@ -173,12 +173,14 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Celery & Broker Settings (supports Upstash REDIS_URL fallback with TLS rediss://)
 _REDIS_URL = os.getenv("REDIS_URL", "").strip()
-# Use built-in RedisCache when REDIS_URL is configured outside tests; keep LocMemCache for local/test runs
+_REDIS_PREFIX = os.getenv("REDIS_PREFIX", "").strip().strip(":")
+# Use ResilientRedisCache (with LocMemCache fallback) when REDIS_URL is configured outside tests
 CACHES = (
     {
         "default": {
             "BACKEND": "core_project.cache.ResilientRedisCache",
             "LOCATION": _REDIS_URL,
+            "KEY_PREFIX": _REDIS_PREFIX,
             "OPTIONS": {
                 "socket_connect_timeout": 1,
                 "socket_timeout": 1,
@@ -190,6 +192,7 @@ CACHES = (
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "careerai-default-cache",
+            "KEY_PREFIX": _REDIS_PREFIX,
         }
     }
 )
@@ -210,6 +213,7 @@ CELERY_BROKER_TRANSPORT_OPTIONS = {
     "max_retries": 0,
     "socket_connect_timeout": 1,
     "socket_timeout": 1,
+    **({"global_keyprefix": f"{_REDIS_PREFIX}:"} if _REDIS_PREFIX else {}),
 }
 CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS = {
     "retry_policy": {"max_retries": 0},
@@ -243,6 +247,11 @@ SESSION_COOKIE_SAMESITE = os.getenv(
 CSRF_COOKIE_SAMESITE = os.getenv("CSRF_COOKIE_SAMESITE", "Lax" if DEBUG else "None")
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
+# Browsers reject SameSite=None cookies without Secure; fall back to Lax on HTTP local dev.
+if not SESSION_COOKIE_SECURE and str(SESSION_COOKIE_SAMESITE).lower() == "none":
+    SESSION_COOKIE_SAMESITE = "Lax"
+if not CSRF_COOKIE_SECURE and str(CSRF_COOKIE_SAMESITE).lower() == "none":
+    CSRF_COOKIE_SAMESITE = "Lax"
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # Structured logging so Celery task errors are visible in the console

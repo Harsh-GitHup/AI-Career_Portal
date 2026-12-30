@@ -34,6 +34,8 @@ services:
       # Postgres schema/query parity is checked by the CI postgres-tests job.
       - key: DATABASE_URL
         sync: false
+      - key: REDIS_PREFIX
+        value: django
       - key: REDIS_URL
         sync: false
       - key: UPLOADTHING_TOKEN
