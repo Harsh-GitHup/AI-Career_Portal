@@ -156,12 +156,14 @@ class IntegrationTests(BaseCareerAppTestCase):
 
     def test_toggle_bookmark(self):
         self.client.force_authenticate(user=self.user)
-        match = ProfileMatch.objects.first()
-        response = self.client.post(f"/api/bookmark/{match.id}/")
+        match = ProfileMatch.objects.get(
+            profile=self.profile, opportunity=self.opportunity
+        )
+        response = self.client.post(f"/api/bookmark/{match.opportunity_id}/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data["is_bookmarked"])
 
-        response = self.client.post(f"/api/bookmark/{match.id}/")
+        response = self.client.post(f"/api/bookmark/{match.opportunity_id}/")
         self.assertFalse(response.data["is_bookmarked"])
 
     @patch("career_app.views.ai.os.getenv", return_value=None)

@@ -14,6 +14,8 @@ from django.core.checks import Tags, run_checks
 from django.core.exceptions import ImproperlyConfigured
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.signals import request_finished
+from django.db import close_old_connections
 from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -515,7 +517,15 @@ class SecurityTests(BaseCareerAppTestCase):
                 self.assertEqual(owner_res["Content-Type"], "application/pdf")
                 self.assertEqual(b"".join(owner_res.streaming_content), pdf_bytes)
             finally:
-                owner_res.close()
+                # closing_iterator_wrapper already calls owner_res.close() with
+                # close_old_connections disconnected; calling close() a second time
+                # fires request_finished again and closes PostgreSQL mid-TestCase.
+                if not owner_res.closed:
+                    request_finished.disconnect(close_old_connections)
+                    try:
+                        owner_res.close()
+                    finally:
+                        request_finished.connect(close_old_connections)
 
             # Owner when storage exposes get_signed_url -> 302 redirect
             signed_storage = MagicMock()
