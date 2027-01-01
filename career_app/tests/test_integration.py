@@ -625,3 +625,32 @@ class IntegrationTests(BaseCareerAppTestCase):
             CareerRole.objects.filter(title="Quantum Computing Engineer").exists()
         )
         mock_retrain.assert_not_called()
+
+    @patch("career_app.views.ai.os.getenv", return_value="   ")
+    @patch("langchain_google_genai.ChatGoogleGenerativeAI")
+    def test_ai_views_ignore_whitespace_google_api_key(self, mock_llm, _mock_getenv):
+        from career_app.models import Opportunity
+
+        self.client.force_authenticate(user=self.user)
+        opp = Opportunity.objects.create(
+            dedupe_hash="ws_key_opp",
+            title="Backend Developer",
+            provider="Acme",
+            opportunity_type="Job",
+            url="https://example.com/ws-key",
+        )
+
+        chat_res = self.client.post(
+            "/api/chatbot/", {"message": "hello"}, format="json"
+        )
+        cl_res = self.client.post(f"/api/cover-letter/{opp.id}/", format="json")
+        iv_res = self.client.post(
+            "/api/interview-evaluate/",
+            {"question": "Why Python?", "answer": "Clean syntax and rich ecosystem."},
+            format="json",
+        )
+
+        self.assertEqual(chat_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(cl_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(iv_res.status_code, status.HTTP_200_OK)
+        mock_llm.assert_not_called()

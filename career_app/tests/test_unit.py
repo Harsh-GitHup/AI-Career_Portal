@@ -1004,3 +1004,49 @@ Certifications: Full Stack Python Development Certification
         self.assertEqual(analysis.full_name, "Harsh Kesharwani")
         self.assertEqual(analysis.target_professions[0], "Frontend Developer")
         self.assertEqual(analysis.skill_gaps, [])
+
+    def test_extract_name_rejects_tech_tokens_and_academics_strips_trailing_year(self):
+        with patch("career_app.local_nlp.models.get_spacy", return_value=None):
+            parser = LocalNLPResumeParser(
+                "Frontend Developer\nTailwind CSS\nSolidity Web3\n"
+                "EDUCATION\nB.Tech Computer Science, Chain University, 2023, 8.9 CGPA\n"
+            )
+            self.assertEqual(parser.extract_name(), "Student")
+            academics = parser.extract_academic_records()
+            self.assertEqual(len(academics), 1)
+            self.assertEqual(academics[0]["institution"], "Chain University")
+            self.assertEqual(academics[0]["graduation_year"], 2023)
+            self.assertAlmostEqual(academics[0]["cgpa"], 8.9, places=2)
+
+    def test_generate_interview_qs_uses_role_fallbacks_for_new_role(self):
+        other_role = CareerRole.objects.create(title="Data Scientist / ML Engineer")
+        for idx in range(5):
+            InterviewQuestion.objects.create(
+                role=other_role, question_text=f"Unrelated DS question {idx}?"
+            )
+        with patch("career_app.local_nlp.models.get_spacy", return_value=None):
+            parser = LocalNLPResumeParser("Blockchain Developer\nSkills: Solidity")
+            questions = parser.generate_interview_qs("Blockchain Developer")
+        self.assertEqual(len(questions), 5)
+        self.assertTrue(
+            any("Blockchain Developer" in q for q in questions),
+            f"Expected role-tailored fallback questions, got {questions!r}",
+        )
+        self.assertFalse(any("Unrelated DS question" in q for q in questions))
+
+    @patch("career_app.ml_pipeline._extract_raw_pdf_text", return_value="Python SQL")
+    @patch("career_app.ml_pipeline.os.getenv", return_value="   ")
+    @patch("langchain_google_genai.ChatGoogleGenerativeAI")
+    def test_analyze_resume_ignores_whitespace_google_api_key(
+        self, mock_llm, _mock_getenv, _mock_extract
+    ):
+        from career_app.ml_pipeline import analyze_resume
+
+        with (
+            patch("career_app.local_nlp.models.get_spacy", return_value=None),
+            patch("career_app.local_nlp.models.get_sentence_model", return_value=None),
+            patch("career_app.local_nlp.models.get_zero_shot", return_value=None),
+        ):
+            result = analyze_resume(b"%PDF-1.4\ntest")
+        mock_llm.assert_not_called()
+        self.assertIn("Python", result.extracted_skills)
