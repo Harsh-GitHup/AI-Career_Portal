@@ -4,7 +4,7 @@ import logging
 import re
 
 from ..local_nlp_trainer import predict_role_probabilities
-from ..models import CareerRole, CourseRecommendation, InterviewQuestion
+from ..models import CareerRole, CourseRecommendation
 from . import models as _nlp_models
 from .constants import (
     _BULLET_PREFIX_RE,
@@ -675,9 +675,7 @@ class LocalNLPResumeParser:
             role_obj = CareerRole.objects.get(title=top_role)
             questions = [q.question_text for q in role_obj.questions.all()][:5]
         except CareerRole.DoesNotExist:
-            questions = [
-                q.question_text for q in InterviewQuestion.objects.order_by("?")[:5]
-            ]
+            questions = []
 
         fallback_questions = [
             f"Which project best demonstrates your readiness for a {top_role} role?",
@@ -1113,8 +1111,10 @@ class LocalNLPResumeParser:
                 flags=re.IGNORECASE,
             )
             clean_part = _DATE_RANGE_RE.sub("", clean_part)
+            clean_part = re.sub(r"\b(?:19|20)\d{2}\b", "", clean_part)
             clean_part = re.sub(r"\b\d+(?:\.\d+)?%", "", clean_part)
             clean_part = re.sub(r"\(\s*\)", "", clean_part)
+            clean_part = re.sub(r",\s*,+", ",", clean_part)
             clean_part = re.sub(r"\s{2,}", " ", clean_part).strip(" ,|-–—·")
             if not clean_part:
                 if line_cgpa:
