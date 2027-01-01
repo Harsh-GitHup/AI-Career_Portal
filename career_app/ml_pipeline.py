@@ -140,7 +140,7 @@ def analyze_resume(uploaded_file_bytes: bytes) -> ResumeAnalysis:
     if not resume_text.strip():
         raise ValueError("Uploaded PDF contains no readable text.")
 
-    api_key = os.getenv("GOOGLE_API_KEY")
+    api_key = (os.getenv("GOOGLE_API_KEY") or "").strip()
 
     if not api_key:
         logger.info("GOOGLE_API_KEY is unavailable; using local resume analysis")

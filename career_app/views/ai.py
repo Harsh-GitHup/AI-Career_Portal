@@ -52,7 +52,7 @@ class ChatbotAPIView(APIView):
         except StudentProfile.DoesNotExist:
             pass
 
-        api_key = os.getenv("GOOGLE_API_KEY")
+        api_key = (os.getenv("GOOGLE_API_KEY") or "").strip()
         model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
         if api_key:
             from langchain_google_genai import ChatGoogleGenerativeAI
@@ -135,7 +135,7 @@ class GenerateCoverLetterAPIView(APIView):
                 {"cover_letter": match.cover_letter}, status=status.HTTP_200_OK
             )
 
-        api_key = os.getenv("GOOGLE_API_KEY")
+        api_key = (os.getenv("GOOGLE_API_KEY") or "").strip()
         model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
         cover_letter = None
         if api_key:
@@ -227,7 +227,7 @@ class InterviewEvaluationAPIView(APIView):
             )
 
         feedback = None
-        api_key = os.getenv("GOOGLE_API_KEY")
+        api_key = (os.getenv("GOOGLE_API_KEY") or "").strip()
         model_name = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
         if api_key:
             try:
